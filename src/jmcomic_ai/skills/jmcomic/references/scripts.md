@@ -95,7 +95,7 @@ python scripts/check_domains.py --proxy http://127.0.0.1:7890 --json
 | `--option` | Path to `option.yml` file | System default |
 
 This tool clearly identifies:
-- 🟢 **Available**: Direct 200 OK nodes (e.g. `18comic.ink`, `www.cdnhjk.net`).
+- 🟢 **Available**: Direct 200 OK nodes (e.g. `18comic.ink`, `www.cdngwc.net`).
 - 🟡 **Redirect**: Intermediate landing / bounce domains that 301/302 redirect elsewhere.
 - 🔴 **Blocked**: Domains intercepted by Cloudflare Turnstile / WAF (403).
 - ⚪ **Reset / Timeout / SSL**: Network-level blocking or expired TLS certificates.
