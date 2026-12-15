@@ -47,10 +47,11 @@ FALLBACK_HTML_DOMAINS = [
 ]
 
 FALLBACK_API_DOMAINS = [
-    "www.cdnbtd.cc",
+    "www.cdnutc.club",
     "www.cdnutc.cc",
     "www.cdngwc.net",
     "www.cdngwc.club",
+    "www.cdnutc.me",
 ]
 
 COMMON_LOCAL_PROXY_PORTS = [7890, 7897, 10808, 10809, 1080, 8080]

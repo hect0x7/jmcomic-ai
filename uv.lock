@@ -339,7 +339,7 @@ wheels = [
 
 [[package]]
 name = "jmcomic"
-version = "2.7.13"
+version = "2.7.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "curl-cffi" },
@@ -347,9 +347,9 @@ dependencies = [
     { name = "pycryptodome" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/54/6f/01f821ef3c343287f2d155beb6b9754c7014bc8ec1ceb476c3f3cb9876a7/jmcomic-2.7.13.tar.gz", hash = "sha256:8ccb64e3f02931eaafb9e8ad92806933a1573191b1e2e2269e5f13dfe504af61", size = 144000, upload-time = "2026-12-03T07:42:27.447Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/8d/b566fe998bc6622285c272771fa5f070172c32ab457b7757b4474131ca8a/jmcomic-2.7.16.tar.gz", hash = "sha256:e3787761bc53facf29f5487c4055a69c7212835c4a2c85bff0c43d2b2d210e72", size = 175533, upload-time = "2026-12-14T17:04:49.275Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/c3/46ffbfd3cbc63257ecf97f9d32879aba3a91efdd5256e0215ae797eea01a/jmcomic-2.7.13-py3-none-any.whl", hash = "sha256:622179ad1633165b898ab5a40715a93f14ae37dab93f003af6e683acfa4998f3", size = 147937, upload-time = "2026-12-03T07:42:26.028Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/fe/649436e561c9460f78676aae258378f0a639902249d5dd0c289fa563b417/jmcomic-2.7.16-py3-none-any.whl", hash = "sha256:cc0a378e9a2728c04b318ebe23c21b0ce3e6a0ede0dbd681b3a7d3a459734825", size = 179524, upload-time = "2026-12-14T17:04:47.781Z" },
 ]
 
 [[package]]
@@ -371,7 +371,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "jmcomic", specifier = ">=2.7.13,<3.0.0" },
+    { name = "jmcomic", specifier = ">=2.7.16,<3.0.0" },
     { name = "mcp" },
     { name = "typer" },
     { name = "watchdog", specifier = ">=6.0.0" },

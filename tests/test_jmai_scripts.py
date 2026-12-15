@@ -128,7 +128,7 @@ class TestSearchExportDedupe(unittest.TestCase):
     @staticmethod
     def _args(**overrides):
         base = {
-            "keyword": "x", "ranking": None, "category": None,
+            "keyword": "x", "ranking": None, "category": None, "year": None, "month": None,
             "page": 1, "max_pages": 1,
             "order_by": "latest", "sort_by": "latest",
             "tags": "", "enrich": False,

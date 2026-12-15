@@ -40,6 +40,8 @@ def parse_args():
     period_group.add_argument("--period", type=str, choices=["day", "week", "month"], help="Ranking period")
     period_group.add_argument("--all", action="store_true", help="Track all periods (day, week, month)")
 
+    parser.add_argument("--category", default="all", help="Main category (default: all)")
+    parser.add_argument("--sub-category", help="Subcategory, e.g. cosplay under another")
     # Options
     parser.add_argument("--max-pages", type=int, default=1, help="Maximum pages to fetch (default: 1)")
     parser.add_argument("--output", type=str, required=True, help="Output file/directory (.csv, .json, or directory for --all)")
@@ -49,7 +51,7 @@ def parse_args():
     return parser.parse_args()
 
 
-def fetch_ranking(service: JmcomicService, period: str, max_pages: int) -> tuple[list[dict], bool]:
+def fetch_ranking(service: JmcomicService, period: str, max_pages: int, category: str = "all", sub_category: str | None = None) -> tuple[list[dict], bool]:
     """Fetch ranking for a specific period"""
     all_results: list[dict] = []
     failed = False
@@ -60,7 +62,11 @@ def fetch_ranking(service: JmcomicService, period: str, max_pages: int) -> tuple
         try:
             # Use unified browse_albums API
             # For ranking, we usually use order_by="likes" (or "views") combined with time_range
-            response = service.browse_albums(time_range=period, order_by="likes", page=page)
+            response = service.browse_albums(
+                category=category, sub_category=sub_category, time_range=period, order_by="likes", page=page
+            )
+            if response.get("error"):
+                raise ValueError(response["error"])
             results = response.get("albums", [])
 
             if not results:
@@ -160,7 +166,7 @@ def main():
     had_failures = False
     for period in periods:
         print(f"\n🔍 Fetching {period} ranking (max {args.max_pages} pages)...")
-        results, fetch_failed = fetch_ranking(service, period, args.max_pages)
+        results, fetch_failed = fetch_ranking(service, period, args.max_pages, args.category, args.sub_category)
         had_failures = had_failures or fetch_failed
 
         if not results:

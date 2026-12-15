@@ -19,7 +19,7 @@ except ImportError:
     from _script_utils import exit_for_import_error  # type: ignore[no-redef]
 
 try:
-    from jmcomic import JmOption, create_option_by_file
+    from jmcomic import AuthExpiredException, JmOption, create_option_by_file
 except ImportError as exc:
     exit_for_import_error(exc, "jmcomic", "Please install: pip install jmcomic")
 
@@ -57,8 +57,10 @@ def validate_config(config_path: Path) -> tuple[bool, JmOption | None, str]:
     try:
         option = create_option_by_file(str(config_path))
         return True, option, ""
+    except AuthExpiredException:
+        return False, None, "Login expired. Sign in again or update auth.cookies."
     except Exception as e:
-        return False, None, str(e)
+        return False, None, f"Could not load configuration ({type(e).__name__}). Check its format and settings."
 
 
 def convert_to_json(option: JmOption, output_path: Path):
@@ -86,17 +88,19 @@ def print_config_summary(option: JmOption):
         print(f"  - Domain: {option.client['domain']}")
 
     # Auth settings (never print secrets or raw cookies)
-    auth = getattr(option, "auth", {}) or {}
+    auth = option.auth
     postman_meta = option.client.get('postman', {}).get('meta_data', {})
     has_auth_user = bool(auth.get("username"))
     has_auth_pwd = bool(auth.get("password"))
     has_cookies = bool(auth.get("cookies") or postman_meta.get("cookies"))
-    if has_auth_user or has_auth_pwd or has_cookies:
+    if has_auth_user or has_auth_pwd or has_cookies or auth.get("jwt_token"):
         print("\n🔐 Auth:")
         if has_auth_user:
             print(f"  - Username: {auth.get('username')}")
         if has_auth_pwd:
             print("  - Password: configured (redacted)")
+        if auth.get("jwt_token"):
+            print("  - JWT: present (runtime only)")
         if has_cookies:
             source = "auth.cookies" if auth.get("cookies") else "client.postman.meta_data.cookies"
             print(f"  - Cookies: configured ({source})")

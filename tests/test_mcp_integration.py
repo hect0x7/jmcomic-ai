@@ -20,7 +20,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import patch
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
@@ -36,41 +36,49 @@ TEST_PORT = 18901
 
 
 def _start_favorite_stdio_server(log_path: str):
-    """Run the real MCP server with controlled favorite and daily check-in responses."""
-    from jmcomic import JmApiClient, JmDailyCheckinResp
+    """Exercise the real API client and stdio server with offline HTTP responses."""
+    from jmcomic import JmApiClient, JmApiResp, JmOption
 
     from jmcomic_ai.core import JmcomicService
     from jmcomic_ai.mcp.server import run_server
 
     service = object.__new__(JmcomicService)
     service._setup_logging(log_path)
-    client = Mock(spec=JmApiClient)
-    client.is_given_type.return_value = True
-    client.favorite_folder.return_value = SimpleNamespace(
-        content=[("123", {"name": "Example album", "tags": []})],
-        total=1,
-        page_number=2,
-        iter_folder_id_name=lambda: iter([("4", "Example folder")]),
-    )
-    favorite_state = {"123": (False, "Example album"), "456": (True, "Example album 2")}
-    client.req_api.side_effect = lambda *args, params=None, **kwargs: Mock(
-        model_data={"is_favorite": favorite_state[params["id"]][0], "name": favorite_state[params["id"]][1]}
-    )
-    client.add_favorite_album.return_value = Mock(
-        model_data={"status": "ok", "msg": "Favorite added"},
-        json=Mock(return_value={"msg": "Favorite added"}),
-    )
-    client.delete_favorite_album.return_value = Mock(
-        model_data={"status": "ok", "msg": "Favorite removed"},
-        json=Mock(return_value={"msg": "Favorite removed"}),
-    )
-    client.daily_checkin.side_effect = lambda user_id=None: (
-        JmDailyCheckinResp(Mock(), 1, "Already checked in today", {})
-        if user_id == "99"
-        else JmDailyCheckinResp(Mock(), 0, "Check-in reward +10", {})
-    )
-    service.client = client
-    run_server("stdio", service)
+    albums = [{"id": "123", "name": "Example album"}]
+    page = {"list": albums, "total": 1}
+    responses = {
+        "/favorite": {**page, "folder_list": [{"FID": "4", "name": "Example folder"}]},
+        "/daily": {"daily_id": "1"},
+        "/week": {"categories": [{"id": "5", "title": "Issue"}]},
+        "/week/filter": page, "/serialization": page, "/watch_list": page, "/album_tracking": page,
+        "/hot_tags": ["tag"], "/latest": albums, "/random_recommend": albums,
+        "/album_sertracking": True, "/tags_favorite": [{"tag": "tag"}],
+        "/useredit/42": {"level": 3}, "/comment": {"status": "ok", "cid": "7", "msg": "Posted"},
+    }
+
+    def respond(url, params=None, data=None, **kwargs):
+        path = url.split("?")[0]
+        if path == "/album":
+            saved = params["id"] == "456"
+            payload = {"is_favorite": saved, "name": "Example album 2" if saved else "Example album"}
+        elif path == "/favorite" and data:
+            add = data["aid"] == "123"
+            payload = {"status": "ok", "type": "add" if add else "remove", "msg": "Favorite added" if add else "Favorite removed"}
+        elif path == "/daily_chk":
+            payload = {"msg": "今天已经签到过了" if data["user_id"] == "99" else "Jcoin:10 EXP:10"}
+        elif path in ("/favorite_folder", "/like", "/comment_delete", "/tags_favorite_update"):
+            payload = {"status": "ok"}
+        else:
+            payload = responses[path]
+        text = json.dumps({"code": 200, "data": json.dumps(payload)})
+        return SimpleNamespace(status_code=200, content=text.encode(), text=text)
+
+    with patch.object(JmApiClient, "after_init"), patch.object(JmApiResp, "decoded_data", property(lambda r: r.encoded_data)):
+        client = JmOption.default().new_jm_client(impl="api", domain_list=["example.invalid"])
+        client._user_id = "42"
+        client.get = client.post = respond
+        service.client = client
+        run_server("stdio", service)
 
 
 class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
@@ -101,8 +109,35 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                     tools_res = await session.list_tools()
                     registered_tool_names = [t.name for t in tools_res.tools]
                     self.assertIn("daily_checkin", registered_tool_names)
-                    self.assertEqual(22, len(registered_tool_names))
+                    self.assertEqual(42, len(registered_tool_names))
+                    schemas = {tool.name: tool.inputSchema["properties"] for tool in tools_res.tools}
+                    self.assertTrue({"year", "month"} <= schemas["search_album"].keys())
+                    self.assertIn("sub_category", schemas["browse_albums"])
+                    album = {"album_id": "123"}
+                    folder = {"folder_id": "4"}
+                    success = {"status": "success"}
                     cases = [
+                        ("create_favorite_folder", {"folder_name": "New"}, success),
+                        ("rename_favorite_folder", {**folder, "folder_name": "New"}, success),
+                        ("delete_favorite_folder", folder, success),
+                        ("move_favorite_album", {**album, **folder}, success),
+                        ("post_album_comment", {**album, "comment": "Hi", "reply_comment_id": "2"}, {"comment_id": "7"}),
+                        ("delete_album_comment", {"comment_id": "7"}, success),
+                        ("get_week_picks", {"include_catalog": True}, {"total_count": 1, "catalog": {
+                            "categories": [{"id": "5", "title": "Issue", "time": ""}], "type": []}}),
+                        ("browse_serialization", {"weekday": "2"}, {"total_count": 1}),
+                        ("get_hot_tags", {}, {"tags": ["tag"]}),
+                        ("browse_latest_albums", {"page": 2}, {"page": 2, "total_count": 1}),
+                        ("get_random_recommendations", {}, {"total_count": 1}),
+                        ("like_album", album, success),
+                        ("browse_watch_list", {}, {"total_count": 1}),
+                        ("delete_watch_list", album, success),
+                        ("browse_album_tracking", {}, {"total_count": 1}),
+                        ("check_album_tracking", album, {"tracked": True}),
+                        ("toggle_album_tracking", album, success),
+                        ("get_favorite_tags", {}, {"tags": ["tag"]}),
+                        ("update_favorite_tags", {"tags": " a,b ", "action": "remove"}, {"tags": ["a", "b"]}),
+                        ("get_user_profile", {}, {"profile": {"level": 3}}),
                         (
                             "get_favorite_folders",
                             {"username": "example"},
@@ -115,7 +150,7 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                         ),
                         (
                             "add_favorite_album",
-                            {"album_id": "JM123"},
+                            {"album_id": "JM123", **folder},
                             {
                                 "status": "success",
                                 "album_id": "123",
@@ -181,7 +216,7 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                                 "status": "checked_in",
                                 "already_checked_in": False,
                                 "code": 0,
-                                "message": "Check-in reward +10",
+                                "message": "Jcoin:10 EXP:10",
                             },
                         ),
                         (
@@ -191,7 +226,7 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                                 "status": "already_checked_in",
                                 "already_checked_in": True,
                                 "code": 1,
-                                "message": "Already checked in today",
+                                "message": "今天已经签到过了",
                             },
                         ),
                         (

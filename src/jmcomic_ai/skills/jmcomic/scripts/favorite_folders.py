@@ -48,6 +48,8 @@ def main():
         print(f"Exported favorite folders to {resolved_output_path}")
     else:
         print(output_text)
+    if result.get("error"):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

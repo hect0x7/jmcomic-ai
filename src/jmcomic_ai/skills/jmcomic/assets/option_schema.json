@@ -27,8 +27,18 @@
         },
         "auth": {
             "type": "object",
-            "description": "Unified account authentication configuration (introduced in option v2.1). Supports ${ENV_VAR} placeholders; unset environment variables resolve to null without raising errors",
+            "description": "Unified account authentication configuration (introduced in option v2.1). Supports ${ENV_VAR} placeholders. Unset variables resolve to null. Runtime cookies, user_id and jwt_token are excluded from upstream exports. Only explicitly configured cookies persist via update_option.",
             "properties": {
+                "user_id": {
+                    "type": ["string", "null"],
+                    "readOnly": true,
+                    "description": "Runtime API user ID, omitted when saving option.yml"
+                },
+                "jwt_token": {
+                    "type": ["string", "null"],
+                    "readOnly": true,
+                    "description": "Runtime Bearer credential from API login. Never print or persist it."
+                },
                 "username": {
                     "type": [
                         "string",
@@ -156,7 +166,7 @@
                         "type": {
                             "type": "string",
                             "default": "curl_cffi",
-                            "description": "HTTP client backend type (default: 'curl_cffi')"
+                            "description": "curl_cffi (default, alias cffi) or curl_cffi_session. Legacy requests and requests-session fall back to these backends. JMComic AI also maps requests_session on load."
                         },
                         "meta_data": {
                             "type": "object",
@@ -551,6 +561,16 @@
                                     "type": "string",
                                     "default": "jmcomic-download.log",
                                     "description": "File used by the upstream Rich progress plugin for complete download logs"
+                                },
+                                "log_dir": {
+                                    "type": ["string", "null"],
+                                    "default": null,
+                                    "description": "Base directory for relative log_file paths"
+                                },
+                                "enable_log_file": {
+                                    "type": "boolean",
+                                    "default": true,
+                                    "description": "Write the Rich plugin log file independently of JMComic AI task logs"
                                 },
                                 "terminal_log_lines": {
                                     "type": "integer",

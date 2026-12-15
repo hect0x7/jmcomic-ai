@@ -2,6 +2,20 @@
 
 This file contains various configuration examples for JMComic-Crawler-Python.
 
+## Discover and organize albums
+
+```python
+results = search_album(keyword="example", order_by="oldest", year=2026, month=3)
+weekly = get_week_picks(include_catalog=True)
+series = browse_serialization(weekday="2", category="manga")
+category_page = browse_albums(category="doujin", sub_category="CG")
+```
+
+After login, use `get_favorite_folders()` to find the destination ID. Use
+`add_favorite_album(album_id, folder_id)` for a new favorite and `move_favorite_album(album_id, folder_id)`
+for an existing one. Use `daily_checkin(date="2026-12-01")` for a requested API make-up date.
+Keep `user_id` and `jwt_token` in memory. Use the environment configuration below for later sessions.
+
 ## Minimal Configuration
 
 ```yaml

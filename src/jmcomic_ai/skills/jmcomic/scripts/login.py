@@ -16,6 +16,8 @@ import getpass
 import json
 import os
 import sys
+from typing import cast
+from urllib.parse import urlsplit
 
 # Ensure UTF-8 output on Windows.  ``sys.stdout`` can be ``None`` when the
 # script is embedded or launched with detached standard streams.
@@ -29,9 +31,9 @@ except ImportError:
     from _script_utils import exit_for_import_error  # type: ignore[no-redef]
 
 try:
-    from jmcomic import disable_jm_log
+    from jmcomic import AuthExpiredException, JmHtmlClient, disable_jm_log
 
-    from jmcomic_ai.core import JmcomicService
+    from jmcomic_ai.core import AUTH_EXPIRED_MESSAGE, JmcomicService
 except ImportError as exc:
     exit_for_import_error(exc, "jmcomic", "Please install: pip install jmcomic jmcomic_ai")
 
@@ -110,6 +112,15 @@ def parse_args():
     return parser.parse_args()
 
 
+def _domain_from_login_url(url: str) -> str | None:
+    """Extract the succeeded host (and optional proxy path prefix) from a /login response URL."""
+    parsed = urlsplit(url)
+    if not parsed.netloc:
+        return None
+    prefix = parsed.path.removesuffix("/login").rstrip("/")
+    return f"{parsed.netloc}{prefix}"
+
+
 def perform_api_login(service: JmcomicService, username: str, password: str, domain: str | None = None) -> dict:
     """Verify login against JMComic Mobile API."""
     client = None
@@ -118,16 +129,16 @@ def perform_api_login(service: JmcomicService, username: str, password: str, dom
         option = service.option
         domain_list = [domain] if domain else None
         client = option.new_jm_client(impl="api", domain_list=domain_list)
-        client_domain = getattr(client, "current_domain", None) or (
-            client.domain_list[0] if client.domain_list else None
-        )
+        client_domain = client.domain_list[0]
         resp = client.login(username, password)
-        res_data = getattr(resp, "res_data", {})
+        client_domain = _domain_from_login_url(resp.url) or client_domain
+        res_data = resp.res_data
         cookies = dict(client.get_meta_data("cookies") or {})
-        avs_cookie = cookies.get("AVS") or (res_data.get("s") if isinstance(res_data, dict) else None)
+        avs_cookie = cookies["AVS"]
 
         return {
             "status": "success",
+            "has_jwt_token": bool(client.jwt_token),
             "uid": str(res_data.get("uid", "")) if res_data else None,
             "username": res_data.get("username", username) if res_data else username,
             "email": res_data.get("email") if res_data else None,
@@ -145,7 +156,7 @@ def perform_api_login(service: JmcomicService, username: str, password: str, dom
     except Exception as exc:
         return {
             "status": "failed",
-            "error": str(exc),
+            "error": AUTH_EXPIRED_MESSAGE if isinstance(exc, AuthExpiredException) else str(exc),
             "client_domain": client_domain,
         }
 
@@ -156,7 +167,7 @@ def perform_html_login(service: JmcomicService, username: str, password: str, do
     target_domains = [domain] if domain else [DEFAULT_RECOMMENDED_HTML_DOMAIN]
     try:
         option = service.option
-        client = option.new_jm_client(impl="html", domain_list=target_domains)
+        client = cast(JmHtmlClient, option.new_jm_client(impl="html", domain_list=target_domains))
         resp = client.login(username, password)
         cookies = dict(client.get_meta_data("cookies") or {})
         avs_cookie = cookies.get("AVS")
@@ -170,7 +181,7 @@ def perform_html_login(service: JmcomicService, username: str, password: str, do
     except Exception as exc:
         return {
             "status": "failed",
-            "error": str(exc),
+            "error": AUTH_EXPIRED_MESSAGE if isinstance(exc, AuthExpiredException) else str(exc),
             "client_domain": target_domains[0],
         }
 
@@ -390,6 +401,11 @@ def main():
         if not results["saved_to_option"]:
             results["status"] = "failed"
 
+    # Keep the session cookie private even in machine-readable output.
+    for result in results["results"].values():
+        if "avs_cookie" in result:
+            result["has_avs_cookie"] = bool(result.pop("avs_cookie"))
+
     # Output
     if args.json:
         print(json.dumps(results, indent=2, ensure_ascii=False))
@@ -404,6 +420,7 @@ def main():
         api = results["results"]["api"]
         if api["status"] == "success":
             print("📱 API Client:       ✅ SUCCESS")
+            print(f"   - JWT present:     {api['has_jwt_token']}")
             print(f"   - UID:             {api.get('uid') or '-'}")
             print(f"   - Email:           {api.get('email') or '-'}")
             print(f"   - Level:           Lv.{api.get('level')} ({api.get('level_name')}) [EXP: {api.get('exp')}]")
@@ -421,9 +438,7 @@ def main():
         html = results["results"]["html"]
         if html["status"] == "success":
             print(f"🌐 HTML Client:      ✅ SUCCESS (Domain: {html.get('client_domain')})")
-            if html.get("avs_cookie"):
-                masked_cookie = html["avs_cookie"][:6] + "..." + html["avs_cookie"][-4:]
-                print(f"   - AVS Cookie:      {masked_cookie}")
+            print(f"   - AVS present:     {html['has_avs_cookie']}")
         else:
             print(f"🌐 HTML Client:      ❌ FAILED (Domain: {html.get('client_domain')})")
             print(f"   - Error:           {html.get('error')}")

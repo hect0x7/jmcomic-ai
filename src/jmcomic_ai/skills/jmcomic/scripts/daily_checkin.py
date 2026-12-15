@@ -28,6 +28,7 @@ def parse_args():
         default="",
         help="Numeric user ID (only needed for API client with raw Cookie-only authentication)",
     )
+    parser.add_argument("--date", default="", help="API make-up check-in date (YYYY-MM-DD); omit for today")
     parser.add_argument("--output", help="Output JSON file (default: print to console)")
     parser.add_argument("--option", help="Path to option.yml file")
     return parser.parse_args()
@@ -38,7 +39,7 @@ def main():
 
     try:
         service = JmcomicService(option_path=args.option)
-        result = service.daily_checkin(user_id=args.user_id)
+        result = service.daily_checkin(user_id=args.user_id, date=args.date)
     except Exception as exc:
         print(f"Error: failed to perform daily check-in: {exc}", file=sys.stderr)
         sys.exit(1)

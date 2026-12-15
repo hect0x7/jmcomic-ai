@@ -46,8 +46,11 @@ def parse_args():
     parser.add_argument("--output", type=str, required=True, help="Output file path (.csv or .json)")
     parser.add_argument("--option", type=str, help="Path to option.yml file")
 
+    parser.add_argument("--year", type=int, help="Search year")
+    parser.add_argument("--month", type=int, help="Search month (1-12); HTML requires --year")
+    parser.add_argument("--sub-category", help="Subcategory for --category, e.g. CG or cosplay")
     # Search-specific options
-    parser.add_argument("--order-by", type=str, default="latest", help="Sort order for search (default: latest)")
+    parser.add_argument("--order-by", type=str, default="latest", help="Search sort (default: latest; oldest is API-only)")
     parser.add_argument("--sort-by", type=str, default="latest", help="Sort order for category (latest, likes, views, pictures, score, comments)")
     parser.add_argument("--tags", type=str, default="",
                         help="Comma-separated tags; keep only albums having ALL of them (exact match, e.g. '明日方舟,触手')")
@@ -75,17 +78,19 @@ def fetch_results(service: JmcomicService, args) -> tuple[list[dict], int | None
 
         response = {}
         if args.keyword:
-            response = service.search_album(args.keyword, page=page, order_by=args.order_by)
+            response = service.search_album(args.keyword, page=page, order_by=args.order_by, year=args.year, month=args.month)
         elif args.ranking:
             # Ranking mode: e.g. day -> time_range="day", order_by="likes" (assumed ranking impl)
             # Or use explicit ranking mapping if available.
             # browse_albums supports time_range & order_by
             response = service.browse_albums(time_range=args.ranking, order_by="likes", page=page)
         elif args.category:
-            response = service.browse_albums(category=args.category, page=page, order_by=args.sort_by)
+            response = service.browse_albums(category=args.category, page=page, order_by=args.sort_by, sub_category=args.sub_category)
         else:
             response = {"albums": []}
 
+        if response.get("error"):
+            raise SystemExit(response["error"])
         if total_count is None:
             total_count = response.get("total_count")
 

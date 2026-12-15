@@ -13,15 +13,19 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from jmcomic_ai.core import JmcomicService
 from jmcomic_ai.skills.jmcomic.scripts import (
+    account_activity,
     add_favorite_album,
     batch_download,
+    comment_action,
     daily_checkin,
     delete_favorite_album,
+    discovery,
     doctor,
     download_covers,
     download_photo,
     favorite_albums,
     favorite_folders,
+    manage_favorite_folder,
 )
 from jmcomic_ai.skills.jmcomic.scripts._script_utils import import_error_message
 
@@ -149,6 +153,25 @@ class TestFavoriteScripts(unittest.TestCase):
                         output_text = output_path.read_text(encoding="utf-8") if export else stdout.getvalue()
                         self.assertEqual(result, json.loads(output_text))
                         self.assertEqual(expected_exit, exit_code)
+
+
+    def test_action_commands_reject_invalid_inputs_before_network(self):
+        service = object.__new__(JmcomicService)
+        service.logger = Mock()
+        with patch("jmcomic_ai.core.JmcomicService", return_value=service), patch.object(service, "get_client") as client:
+            for module, command, field in (
+                (account_activity, "update-tags --tags ,", "tags"),
+                (comment_action, "delete --comment-id 0", "comment_id"),
+                (discovery, "week --page 0", "page"),
+                (manage_favorite_folder, "move --id 123 --folder-id 0", "folder_id"),
+            ):
+                stdout = io.StringIO()
+                with self.subTest(command=command), patch("sys.argv", ["script", *command.split()]), redirect_stdout(stdout):
+                    with self.assertRaises(SystemExit) as error:
+                        module.main()
+                    self.assertEqual(1, error.exception.code)
+                    self.assertIn(field, json.loads(stdout.getvalue())["message"])
+            client.assert_not_called()
 
 
 class TestIdParsing(unittest.TestCase):

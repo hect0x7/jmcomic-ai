@@ -19,6 +19,24 @@ album in the list contains only:
 To get detailed information including likes/views/author for albums, you must call
 **`get_album_detail(album_id)`** for each album individually.
 
+## Categories and subcategories
+
+Use `browse_albums(category="another", sub_category="cosplay")`. The API joins the two
+values with an underscore. HTML uses a separate subcategory path. Choose a main category
+when filtering. `all` and `0` browse everything.
+
+| Main category | Subcategory values |
+| --- | --- |
+| `doujin` | `CG`, `chinese`, `japanese`, `no_mosaic`, `coloring` |
+| `single` | `youth`, `chinese`, `japanese`, `no_mosaic`, `coloring` |
+| `short` | `chinese`, `japanese`, `no_mosaic`, `coloring` |
+| `another` | `other`, `3d`, `cosplay` |
+| `hanman` | `chinese` |
+| `meiman` | `18scan`, `manhwa`, `comic`, `other`, `irodori` and `fakku` (last two API only) |
+
+`3D` is also a main category. Prefer `another_cosplay` (API) over legacy `doujin_cosplay`,
+and `meiman` over `english_site`. The API can return the parent category for `no_mosaic`.
+
 ## Supported Sorting Options (`order_by`)
 
 - `latest`: Latest updates (default)
@@ -27,6 +45,10 @@ To get detailed information including likes/views/author for albums, you must ca
 - `pictures`: Most pictures
 - `score`: Highest rated
 - `comments`: Most comments
+
+For keyword search only, `search_album(order_by="oldest", keyword="example", year=2026, month=3)`
+uses mobile API order `old`. The API ignores the old search time range. HTML uses the year to
+activate date filtering, with the whole year selected when month is omitted.
 
 ## Common Use Cases
 

@@ -47,6 +47,7 @@ class TestValidateConfigScript(unittest.TestCase):
                 "client": {"impl": "html", "async_impl": None},
                 "auth": {
                     "username": "demo_user",
+                    "jwt_token": "runtime-marker",
                     "password": "CANARY_SECRET_PASSWORD_999",
                     "cookies": {"AVS": "CANARY_COOKIE_VALUE_888"},
                 },
@@ -61,6 +62,8 @@ class TestValidateConfigScript(unittest.TestCase):
         self.assertIn("Async implementation: auto (follows impl)", output)
         self.assertIn("Username: demo_user", output)
         self.assertIn("Password: configured (redacted)", output)
+        self.assertIn("JWT: present", output)
+        self.assertNotIn("runtime-marker", output)
         self.assertIn("Cookies: configured (auth.cookies)", output)
         self.assertNotIn("CANARY_SECRET_PASSWORD_999", output)
         self.assertNotIn("CANARY_COOKIE_VALUE_888", output)

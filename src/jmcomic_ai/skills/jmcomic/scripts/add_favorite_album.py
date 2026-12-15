@@ -19,6 +19,7 @@ except ImportError as exc:
 def parse_args():
     parser = argparse.ArgumentParser(description="Add a JMComic album to favorites")
     parser.add_argument("--id", required=True, help="Album ID, JM-prefixed ID, or album URL")
+    parser.add_argument("--folder-id", default="0", help="Target folder ID (default: 0)")
     parser.add_argument("--option", help="Path to option.yml file")
     return parser.parse_args()
 
@@ -28,7 +29,7 @@ def main():
 
     try:
         service = JmcomicService(option_path=args.option)
-        result = service.add_favorite_album(args.id)
+        result = service.add_favorite_album(args.id, folder_id=args.folder_id)
     except Exception as e:
         print(f"Error: failed to add favorite album: {e}", file=sys.stderr)
         sys.exit(1)

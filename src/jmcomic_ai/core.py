@@ -7,10 +7,11 @@ import os
 import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import date as calendar_date
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 try:
@@ -19,6 +20,8 @@ except ImportError:
     Context = Any  # type: ignore
 
 from jmcomic import (
+    AbstractJmClient,
+    AuthExpiredException,
     DownloadCancelledException,
     JmAlbumComment,
     JmAlbumCommentPage,
@@ -26,7 +29,6 @@ from jmcomic import (
     JmApiClient,
     JmApiResp,
     JmCategoryPage,
-    JmcomicClient,
     JmcomicText,
     JmDailyCheckinResp,
     JmDownloader,
@@ -62,6 +64,8 @@ ORDER_BY_MAP: dict[str, str] = {
     "comments": JmMagicConstants.ORDER_BY_COMMENT,  # md
 }
 
+SEARCH_ORDER_BY_MAP = {**ORDER_BY_MAP, "oldest": JmMagicConstants.ORDER_BY_OLD}
+
 TIME_RANGE_MAP: dict[str, str] = {
     "all": JmMagicConstants.TIME_ALL,
     "day": JmMagicConstants.TIME_TODAY,
@@ -75,6 +79,44 @@ FAVORITE_ORDER_BY_MAP: dict[str, str] = {
     "favorite_time": JmMagicConstants.ORDER_FF_FAVORITE_TIME,  # mr
     "update_time": JmMagicConstants.ORDER_FF_UPDATE_TIME,  # mp
 }
+
+
+AUTH_EXPIRED_MESSAGE = "登录已失效，请重新登录或更新 auth.cookies 后再试。"
+
+
+def _error_message(error: Exception) -> str:
+    return AUTH_EXPIRED_MESSAGE if isinstance(error, AuthExpiredException) else str(error)
+
+
+def _positive_id(value: str, name: str) -> str:
+    if not value.isascii() or not value.isdecimal() or not value.strip("0"):
+        raise ValueError(f"{name} must be a positive numeric ID")
+    return value
+
+
+def _album_id(value: str) -> str:
+    return _positive_id(JmcomicText.parse_to_jm_id(value), "album_id")
+
+
+def _require_page(page: int) -> None:
+    if page < 1:
+        raise ValueError("page must be greater than or equal to 1")
+
+
+def _tool_result(method):
+    """Keep MCP signatures intact and report upstream failures without returning raw responses."""
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        try:
+            result = method(self, *args, **kwargs)
+            self.logger.info("%s succeeded", method.__name__)
+            return result
+        except Exception as error:
+            message = _error_message(error)
+            self.logger.error("%s failed: %s", method.__name__, message)
+            return {"status": "error", "message": message, "error": message}
+
+    return wrapped
 
 
 def _serialize_download_result(result: Any) -> dict[str, Any]:
@@ -384,7 +426,7 @@ class JmcomicService:
         )
         self._session_auth: dict[str, Any] | None = None
         self.option = self._load_option()
-        self._client: JmcomicClient | None = None
+        self._client: AbstractJmClient | None = None
         self._ensure_init()
         from jmcomic_ai.downloads import DownloadTasks
 
@@ -402,14 +444,14 @@ class JmcomicService:
             self.logger.warning(f"Option file NOT found. Generating default at: {self.option_path}")
             # Generate default if not exists
             self.option_path.parent.mkdir(parents=True, exist_ok=True)
-            default_option = JmModuleConfig.option_class().default()
+            default_option: JmOption = JmModuleConfig.option_class().default()
             default_option.to_file(str(self.option_path))
             self._enforce_file_only_logging()
             self.logger.info("Default option generated and loaded.")
             return default_option
 
         try:
-            option = create_option_by_file(str(self.option_path))
+            option: JmOption = create_option_by_file(str(self.option_path))
         except DownloadCancelledException:
             self._enforce_file_only_logging()
             raise
@@ -421,6 +463,11 @@ class JmcomicService:
             error_type = type(error).__name__
             self.logger.warning("Could not load option (%s)", error_type)
             raise ValueError(f"Could not load option file ({error_type}); check its format and settings") from error
+        # Normalize legacy transports before client creation (including the old underscore spelling).
+        postman = option.client.postman
+        legacy_types = {"requests": "curl_cffi", "requests-session": "curl_cffi_session", "requests_session": "curl_cffi_session"}
+        if postman.type in legacy_types:
+            postman.type = legacy_types[postman.type]
         self._enforce_file_only_logging()
         self.logger.info("Option loaded successfully.")
         return option
@@ -441,18 +488,18 @@ class JmcomicService:
             option.login_with_option_auth()
 
     @property
-    def client(self) -> JmcomicClient:
+    def client(self) -> AbstractJmClient:
         """Build the network client on first use, avoiding eager client setup (initialization plugins retain their own behavior)."""
         if self._client is None:
             self._ensure_option_auth_login()
             self._client = self.option.build_jm_client()
             session_auth = getattr(self, "_session_auth", None)
-            if session_auth and session_auth.get("username") and hasattr(self._client, "_username"):
+            if session_auth:
                 self._client._username = session_auth["username"]
         return self._client
 
     @client.setter
-    def client(self, value: JmcomicClient | None) -> None:
+    def client(self, value: AbstractJmClient | None) -> None:
         self._client = value
 
     def _setup_logging(self, log_path: str | None = None):
@@ -504,12 +551,13 @@ class JmcomicService:
         """
         self.option = self._load_option()
         self.client = None
-        session_auth = getattr(self, "_session_auth", None)
-        if session_auth and hasattr(self.option, "update_auth"):
-            self.option.update_auth(
-                cookies=session_auth.get("cookies"),
-                user_id=session_auth.get("user_id"),
-            )
+        if self._session_auth:
+            self._apply_session_auth(self._session_auth)
+
+    def _apply_session_auth(self, session: dict[str, Any]) -> None:
+        self.option.update_auth(
+            cookies=session["cookies"], user_id=session["user_id"], jwt_token=session["jwt_token"]
+        )
 
     def update_option(self, option_updates: dict[str, Any]) -> str:
         """
@@ -553,13 +601,13 @@ class JmcomicService:
             # 3. 验证配置（使用副本避免 construct 提前将 ${ENV} 展开为明文或置空）
             new_option = JmOption.construct(copy.deepcopy(merged_option))
 
-            # 4. 保存到文件（不写入运行时临时 user_id，保留原始 auth 占位符与显式 cookies）
+            # 4. 保存到文件（不写入运行时临时 user_id 和 jwt_token，保留原始 auth 占位符与显式 cookies）
             to_save = new_option.deconstruct()
             if isinstance(merged_option.get("auth"), dict):
                 to_save["auth"] = {
                     key: value
                     for key, value in merged_option["auth"].items()
-                    if key != "user_id"
+                    if key not in ("user_id", "jwt_token")
                 }
             if merged_option.get("log") == "pretty":
                 to_save["log"] = "pretty"
@@ -579,7 +627,7 @@ class JmcomicService:
             self.logger.error(f"option update failed: {str(e)}")
             return f"option update failed: {str(e)}"
 
-    def get_client(self) -> JmcomicClient:
+    def get_client(self) -> AbstractJmClient:
         """
         [not a tool]
         """
@@ -606,11 +654,14 @@ class JmcomicService:
 
             albums.append(album_dict)
 
-        return {
+        result: dict[str, Any] = {
             "albums": albums,
-            "total_count": int(page.total) if hasattr(page, "total") else len(albums),
+            "total_count": int(page.total),
             "page": page.page_number,
         }
+        if page.has_next_page is not None:
+            result["has_next_page"] = page.has_next_page
+        return result
 
     def _parse_album_detail(self, album: JmAlbumDetail) -> dict[str, Any]:
         """Convert JmAlbumDetail object to dictionary"""
@@ -631,6 +682,10 @@ class JmcomicService:
             "publish_time": str(album.pub_date),
             "chapters": [
                 {"id": str(pid), "index": int(index), "title": str(title)} for pid, index, title in album.episode_list
+            ],
+            "related_albums": [
+                {"id": str(item["id"]), "title": str(item["name"]), "author": str(item.get("author", ""))}
+                for item in album.related_list or []
             ],
             "update_time": str(album.update_date),
             "cover_url": JmcomicText.get_album_cover_url(album.album_id),
@@ -679,6 +734,8 @@ class JmcomicService:
         order_by: str = "latest",
         time_range: str = "all",
         category: str = "all",
+        year: int | None = None,
+        month: int | None = None,
     ) -> dict[str, Any]:
         """
         搜索本子，支持高级过滤选项。
@@ -687,7 +744,8 @@ class JmcomicService:
             keyword: 搜索关键词（支持本子ID、标题、作者、标签等）。
             page: 页码，从1开始（默认值：1）。
             main_tag: 搜索范围 - 0 (站内), 1 (作品), 2 (作者), 3 (标签), 4 (角色)（默认值：0）。
-            order_by: 排序方式，与 browse_albums 词汇一致。可选值：
+            order_by: 排序方式。可选值：
+                - "oldest": 最旧优先（仅 API 搜索生效）
                 - "latest": 最新更新
                 - "likes": 最多点赞
                 - "views": 最多观看
@@ -701,7 +759,9 @@ class JmcomicService:
                 - "week": 本周
                 - "month": 本月
                 （默认值："all"）。
-            category: 分类过滤 - "all" 或具体的 CID（默认值："all"）。
+            category: 网页端分类，默认全部。移动端忽略分类和旧 time_range。
+            year: 年份，网页端指定后启用年月过滤。
+            month: 月份（1–12），网页端需同时指定 year。
 
         返回:
             包含以下内容的字典：
@@ -709,15 +769,21 @@ class JmcomicService:
                 - total_count: 结果总数。
                 - error: 如果 order_by / time_range 参数无效，则包含错误信息（可选）。
         """
-        client = self.get_client()
+        error = None
+        if page < 1:
+            error = "page must be greater than or equal to 1"
+        elif year is not None and not 1 <= year <= 9999:
+            error = "year must be between 1 and 9999"
+        elif month is not None and not 1 <= month <= 12:
+            error = "month must be between 1 and 12"
+        if error:
+            return {"albums": [], "total_count": 0, "page": page, "error": error}
 
-        # Map friendly order_by / time_range vocabulary to JmMagicConstants
-        # (shared with browse_albums for a consistent tool surface).
-        order_value = ORDER_BY_MAP.get(order_by.lower())
+        order_value = SEARCH_ORDER_BY_MAP.get(order_by.lower())
         time_value = TIME_RANGE_MAP.get(time_range.lower())
 
         if order_value is None:
-            valid_orders = ", ".join(ORDER_BY_MAP.keys())
+            valid_orders = ", ".join(SEARCH_ORDER_BY_MAP)
             error_msg = f"Invalid order_by: {order_by}. Valid options: {valid_orders}"
             self.logger.error(error_msg)
             return {"albums": [], "total_count": 0, "page": page, "error": error_msg}
@@ -729,21 +795,24 @@ class JmcomicService:
             return {"albums": [], "total_count": 0, "page": page, "error": error_msg}
 
         # Call core search method
-        search_page: JmSearchPage = client.search(
+        search_page: JmSearchPage = self.get_client().search(
             keyword,
             page=page,
             main_tag=main_tag,
             order_by=order_value,
             time=time_value,
-            category=category,
+            category=JmMagicConstants.CATEGORY_ALL if category == "all" else category,
             sub_category=None,
+            year=year,
+            month=month,
         )
 
         self.logger.info(f"Search finished: keyword={keyword}, results={len(search_page)}")
         return self._parse_search_page(search_page)
 
     def browse_albums(
-        self, category: str = "all", time_range: str = "all", order_by: str = "latest", page: int = 1
+        self, category: str = "all", time_range: str = "all", order_by: str = "latest", page: int = 1,
+        sub_category: str | None = None,
     ) -> dict[str, Any]:
         """
         浏览、过滤、排行本子，支持灵活的分类、时间范围和排序选项。
@@ -761,12 +830,14 @@ class JmcomicService:
                 - "short": 短篇
                 - "hanman": 韩漫
                 - "meiman": 美漫
-                - "doujin_cosplay": Cosplay
+                - "another_cosplay": Cosplay（API）
+                - "doujin_cosplay": 旧分类，建议改用 another_cosplay
                 - "3D": 3D
                 - "another": 其他
-                - "english_site": 英文站
+                - "english_site": 旧分类，英文站请用 meiman
                 (默认值: "all")
 
+            sub_category: 副分类，需搭配主分类使用，如 another + cosplay、doujin + CG、single + youth。
             time_range: 时间范围过滤器。可选值：
                 - "all": 全部时间
                 - "day" 或 "today": 今天
@@ -804,7 +875,8 @@ class JmcomicService:
             # 3. 浏览本周热门韩漫 (特定分类排行榜)
             browse_albums(category="hanman", time_range="week", order_by="views")
         """
-        client = self.get_client()
+        if page < 1:
+            return {"albums": [], "page": page, "total_count": 0, "error": "page must be greater than or equal to 1"}
 
         # Category mapping
         category_map = {
@@ -815,6 +887,7 @@ class JmcomicService:
             "short": JmMagicConstants.CATEGORY_SHORT,
             "hanman": JmMagicConstants.CATEGORY_HANMAN,
             "meiman": JmMagicConstants.CATEGORY_MEIMAN,
+            "another_cosplay": JmMagicConstants.CATEGORY_ANOTHER_COSPLAY,
             "doujin_cosplay": JmMagicConstants.CATEGORY_DOUJIN_COSPLAY,
             "3d": JmMagicConstants.CATEGORY_3D,
             "another": JmMagicConstants.CATEGORY_ANOTHER,
@@ -845,12 +918,12 @@ class JmcomicService:
             return {"albums": [], "total_count": 0, "page": page, "error": error_msg}
 
         # Call unified categories_filter API
-        search_page: JmCategoryPage = client.categories_filter(
+        search_page: JmCategoryPage = self.get_client().categories_filter(
             page=page,
             time=time_value,
             category=category_value,
             order_by=order_value,
-            sub_category=None,
+            sub_category=sub_category,
         )
 
         self.logger.info(
@@ -1141,30 +1214,27 @@ class JmcomicService:
         返回:
             登录成功或失败的消息。
         """
-        client = self.get_client()
         try:
+            # Explicit login must work even when configured credentials have expired.
+            client = self._client if self._client is not None else self.option.build_jm_client()
             client.login(username, password)
-            raw_cookies = client.get_meta_data("cookies") if hasattr(client, "get_meta_data") else None
-            cookies = dict(raw_cookies) if isinstance(raw_cookies, dict) else None
-            raw_uid = getattr(client, "_user_id", None)
-            user_id = raw_uid if isinstance(raw_uid, str) else (str(raw_uid) if isinstance(raw_uid, int) else None)
-            self._session_auth = {
+            session = {
                 "username": username,
-                "cookies": cookies,
-                "user_id": user_id,
+                "cookies": dict(client.get_meta_data("cookies")),
+                "user_id": client._user_id,
+                "jwt_token": client.jwt_token,
             }
-            option = getattr(self, "option", None)
-            if option is not None and hasattr(option, "update_auth"):
-                option.update_auth(cookies=cookies, user_id=user_id)
-            if hasattr(client, "_username"):
-                client._username = username
-            self.logger.info(f"Successfully logged in as {username}")
+            self._apply_session_auth(session)
+            self._session_auth = session
+            client._username = username
+            self.client = client
+            self.logger.info("Login succeeded")
             return f"Successfully logged in as {username}"
-        except Exception as e:
-            self.logger.error(f"Login failed for {username}: {str(e)}")
-            return f"Login failed: {str(e)}"
+        except Exception as error:
+            self.logger.error("Login failed: %s", type(error).__name__)
+            return f"Login failed: {_error_message(error)}"
 
-    def daily_checkin(self, user_id: str = "") -> dict[str, Any]:
+    def daily_checkin(self, user_id: str = "", date: str = "") -> dict[str, Any]:
         """
         执行已登录账户的每日签到打卡，需要有效的登录会话、顶层 auth 账号配置或 Cookie。
         今日已签到时不会报错，而是返回 status="already_checked_in"。
@@ -1172,6 +1242,7 @@ class JmcomicService:
         参数:
             user_id: 可选的用户数字 ID。API 客户端在仅配置 Cookie（未执行密码登录）时需提供；
                 通过 login 工具或顶层 auth 账号密码自动登录后可省略，HTML 客户端无需此参数。
+            date: 留空签到今天，API 客户端可传 YYYY-MM-DD 补签。
 
         返回:
             status: "checked_in"（签到成功）、"already_checked_in"（今日已签）或 "error"。
@@ -1188,7 +1259,13 @@ class JmcomicService:
             return {"status": "error", "already_checked_in": False, "code": -1, "message": error_msg}
 
         try:
-            resp: JmDailyCheckinResp = self.get_client().daily_checkin(user_id=normalized_user_id)
+            if date:
+                try:
+                    if calendar_date.fromisoformat(date).isoformat() != date:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError("date must be a valid YYYY-MM-DD date") from None
+            resp: JmDailyCheckinResp = self.get_client().daily_checkin(user_id=normalized_user_id, date=date or None)
             already = resp.code == JmDailyCheckinResp.CODE_ALREADY_CHECKED_IN
             status = "already_checked_in" if already else "checked_in"
             default_msg = "Already checked in today." if already else "Daily check-in succeeded."
@@ -1201,9 +1278,10 @@ class JmcomicService:
                 "message": message,
             }
         except Exception as e:
-            self.logger.error(f"Daily check-in failed: {e}")
-            return {"status": "error", "already_checked_in": False, "code": -1, "message": str(e)}
+            self.logger.error("Daily check-in failed: %s", _error_message(e))
+            return {"status": "error", "already_checked_in": False, "code": -1, "message": _error_message(e)}
 
+    @_tool_result
     def get_favorite_folders(self, username: str = "") -> dict[str, Any]:
         """
         获取已登录账户的收藏夹目录。
@@ -1224,6 +1302,7 @@ class JmcomicService:
         self.logger.info(f"Favorite folders fetched: count={len(folders)}")
         return {"folders": folders}
 
+    @_tool_result
     def browse_favorite_albums(
         self,
         folder_id: str = "0",
@@ -1273,13 +1352,14 @@ class JmcomicService:
         self.logger.info(f"Favorite albums fetched: folder_id={folder_id}, page={page}, count={len(result['albums'])}")
         return result
 
-    def add_favorite_album(self, album_id: str) -> dict[str, Any]:
+    def add_favorite_album(self, album_id: str, folder_id: str = "0") -> dict[str, Any]:
         """
         将本子加入当前登录账户的收藏夹，需要有效的登录会话或 Cookie。
-        本子已在收藏中时返回 error，且不会改变收藏状态。
+        本子已在收藏中时返回 error，且不会改变收藏状态。API 分两步收藏并移动，移动失败会保留默认收藏。
 
         参数:
             album_id: 本子 ID，也支持 JM 前缀或本子链接。
+            folder_id: 目标收藏夹数字 ID，默认 "0"。
 
         返回:
             status: "success" 或 "error"。
@@ -1290,13 +1370,16 @@ class JmcomicService:
         parsed_album_id = album_id
         title = ""
         try:
+            if not folder_id.isascii() or not folder_id.isdecimal():
+                raise ValueError("folder_id must be a non-negative numeric ID")
             parsed_album_id = JmcomicText.parse_to_jm_id(album_id)
             if not parsed_album_id.isascii() or not parsed_album_id.isdecimal() or int(parsed_album_id) < 1:
                 raise ValueError("album_id must resolve to a positive numeric ID")
 
             client = self.get_client()
             if client.is_given_type(JmApiClient):
-                state = client.req_api(client.API_ALBUM, params={"id": parsed_album_id}).model_data
+                api_client = cast(JmApiClient, client)
+                state = api_client.req_api(api_client.API_ALBUM, params={"id": parsed_album_id}).model_data
                 title, is_favorite = str(state["name"]), bool(state["is_favorite"])
             else:
                 # HTML 详情不带收藏状态，是否已收藏由上游接口自己拒绝
@@ -1311,15 +1394,15 @@ class JmcomicService:
                     "message": "Album is already in favorites, so nothing was added.",
                 }
 
-            response = client.add_favorite_album(parsed_album_id)
+            response = client.add_favorite_album(parsed_album_id, folder_id=folder_id)
 
             response_data = response.model_data if isinstance(response, JmApiResp) else response.json()
             message = str(response_data.get("msg") or "Album added to favorites.")
             self.logger.info(f"Favorite add succeeded: album_id={parsed_album_id}")
             return {"status": "success", "album_id": parsed_album_id, "title": title, "message": message}
         except Exception as e:
-            self.logger.error(f"Favorite add failed: album_id={parsed_album_id}: {e}")
-            return {"status": "error", "album_id": parsed_album_id, "title": title, "message": str(e)}
+            self.logger.error(f"Favorite add failed: album_id={parsed_album_id}: {_error_message(e)}")
+            return {"status": "error", "album_id": parsed_album_id, "title": title, "message": _error_message(e)}
 
     def delete_favorite_album(self, album_id: str) -> dict[str, Any]:
         """
@@ -1344,7 +1427,8 @@ class JmcomicService:
 
             client = self.get_client()
             if client.is_given_type(JmApiClient):
-                state = client.req_api(client.API_ALBUM, params={"id": parsed_album_id}).model_data
+                api_client = cast(JmApiClient, client)
+                state = api_client.req_api(api_client.API_ALBUM, params={"id": parsed_album_id}).model_data
                 title, is_favorite = str(state["name"]), bool(state["is_favorite"])
             else:
                 # HTML 详情不带收藏状态，是否未收藏由上游接口自己拒绝
@@ -1366,8 +1450,176 @@ class JmcomicService:
             self.logger.info(f"Favorite delete succeeded: album_id={parsed_album_id}")
             return {"status": "success", "album_id": parsed_album_id, "title": title, "message": message}
         except Exception as e:
-            self.logger.error(f"Favorite delete failed: album_id={parsed_album_id}: {e}")
-            return {"status": "error", "album_id": parsed_album_id, "title": title, "message": str(e)}
+            self.logger.error(f"Favorite delete failed: album_id={parsed_album_id}: {_error_message(e)}")
+            return {"status": "error", "album_id": parsed_album_id, "title": title, "message": _error_message(e)}
+
+    @_tool_result
+    def create_favorite_folder(self, folder_name: str, username: str = "") -> dict[str, Any]:
+        """新建非空名称的收藏夹。仅用 Cookie 登录网页端时传 username。成功后用 get_favorite_folders 获取 ID。"""
+        folder_name = folder_name.strip()
+        if not folder_name:
+            raise ValueError("folder_name must not be blank")
+        self.get_client().create_favorite_folder(folder_name, username=username)
+        return {"status": "success", "folder_name": folder_name, "message": "Favorite folder created."}
+
+    @_tool_result
+    def rename_favorite_folder(self, folder_id: str, folder_name: str, username: str = "") -> dict[str, Any]:
+        """重命名已有收藏夹。folder_id 为正整数，folder_name 为新名称，网页端可指定 username。"""
+        _positive_id(folder_id, "folder_id")
+        folder_name = folder_name.strip()
+        if not folder_name:
+            raise ValueError("folder_name must not be blank")
+        self.get_client().rename_favorite_folder(folder_id, folder_name, username=username)
+        return {"status": "success", "folder_id": folder_id, "folder_name": folder_name, "message": "Favorite folder renamed."}
+
+    @_tool_result
+    def delete_favorite_folder(self, folder_id: str, username: str = "") -> dict[str, Any]:
+        """删除空收藏夹。folder_id 为正整数，网页端可指定 username。非空收藏夹会返回错误。"""
+        _positive_id(folder_id, "folder_id")
+        self.get_client().delete_favorite_folder(folder_id, username=username)
+        return {"status": "success", "folder_id": folder_id, "message": "Favorite folder deleted."}
+
+    @_tool_result
+    def move_favorite_album(self, album_id: str, folder_id: str, username: str = "") -> dict[str, Any]:
+        """移动已收藏的本子到已有收藏夹。目标 folder_id 必须大于 0，网页端可指定 username。"""
+        aid = _album_id(album_id)
+        _positive_id(folder_id, "folder_id")
+        self.get_client().move_favorite_album(aid, folder_id, username=username)
+        return {"status": "success", "album_id": aid, "folder_id": folder_id, "message": "Favorite moved."}
+
+    @_tool_result
+    def post_album_comment(self, album_id: str, comment: str, reply_comment_id: str = "") -> dict[str, Any]:
+        """发表本子评论，传 reply_comment_id 则回复指定评论。返回 comment_id 和服务端提示，请勿重复提交。"""
+        aid = _album_id(album_id)
+        if not comment.strip():
+            raise ValueError("comment must not be blank")
+        if reply_comment_id:
+            _positive_id(reply_comment_id, "reply_comment_id")
+        response = self.get_client().album_comment(aid, comment, comment_id=reply_comment_id or None)
+        return {
+            "status": "success", "album_id": aid,
+            "comment_id": str(response.cid) if response.cid is not None else None,
+            "message": response.msg,
+        }
+
+    @_tool_result
+    def delete_album_comment(self, comment_id: str, album_id: str = "") -> dict[str, Any]:
+        """按评论数字 ID 删除自己的评论，可附所属本子 ID。仅 API 客户端支持。"""
+        _positive_id(comment_id, "comment_id")
+        aid = _album_id(album_id) if album_id else None
+        self.get_client().delete_comment(comment_id, album_id=aid)
+        return {"status": "success", "comment_id": comment_id, "message": "Comment deleted."}
+
+    @_tool_result
+    def get_week_picks(
+        self, category_id: str = "", week_type: str = "manga", page: int = 1, include_catalog: bool = False
+    ) -> dict[str, Any]:
+        """分页浏览每周必看。category_id 留空表示最新一期，week_type 选 manga 或 another。
+
+        page 从 1 开始。include_catalog 为真时额外返回 catalog，含期数 categories 和分栏 type。
+        """
+        _require_page(page)
+        if category_id:
+            _positive_id(category_id, "category_id")
+        if week_type not in (JmMagicConstants.WEEK_TYPE_MANGA, JmMagicConstants.WEEK_TYPE_ANOTHER):
+            raise ValueError("week_type must be manga or another")
+        client = self.get_client()
+        result = self._parse_search_page(client.week_filter(category_id=category_id or None, week_type=week_type, page=page))
+        if include_catalog:
+            result["catalog"] = client.get_week()
+        return result
+
+    @_tool_result
+    def browse_serialization(self, weekday: str = "0", category: str = "all", page: int = 1) -> dict[str, Any]:
+        """分页浏览连载。weekday 为 0（已完结）或 1–7，category 选 all、manga 或 hanman，page 从 1 开始。"""
+        _require_page(page)
+        if weekday not in ("0", "1", "2", "3", "4", "5", "6", "7"):
+            raise ValueError("weekday must be 0–7")
+        if category not in (JmMagicConstants.SERIALIZATION_TYPE_ALL, JmMagicConstants.SERIALIZATION_TYPE_MANGA,
+                             JmMagicConstants.SERIALIZATION_TYPE_HANMAN):
+            raise ValueError("category must be all, manga or hanman")
+        return self._parse_search_page(self.get_client().serialization(date=weekday, ser_type=category, page=page))
+
+    @_tool_result
+    def get_hot_tags(self) -> dict[str, Any]:
+        """获取热门标签列表 tags，可作为 search_album 的关键词。"""
+        return {"tags": self.get_client().hot_tags()}
+
+    @_tool_result
+    def browse_latest_albums(self, page: int = 1) -> dict[str, Any]:
+        """分页获取最新本子，page 从 1 开始。返回 albums、total_count 和 page。"""
+        _require_page(page)
+        return self._parse_search_page(self.get_client().latest(page=page))
+
+    @_tool_result
+    def get_random_recommendations(self) -> dict[str, Any]:
+        """获取一组随机推荐的本子摘要 albums。仅 API 客户端支持。"""
+        return self._parse_search_page(self.get_client().random_recommend())
+
+    @_tool_result
+    def like_album(self, album_id: str) -> dict[str, Any]:
+        """用当前登录账号为指定本子点赞，支持数字 ID、JM 前缀或本子链接。"""
+        aid = _album_id(album_id)
+        self.get_client().like_album(aid)
+        return {"status": "success", "album_id": aid, "message": "Album liked."}
+
+    @_tool_result
+    def browse_watch_list(self, page: int = 1, username: str = "") -> dict[str, Any]:
+        """分页获取观看历史，page 从 1 开始。仅用 Cookie 登录网页端时传 username。"""
+        _require_page(page)
+        return self._parse_search_page(self.get_client().watch_list(page=page, username=username))
+
+    @_tool_result
+    def delete_watch_list(self, album_id: str) -> dict[str, Any]:
+        """从当前账号观看历史中删除指定本子的一条记录。"""
+        aid = _album_id(album_id)
+        self.get_client().delete_watch_list(aid)
+        return {"status": "success", "album_id": aid, "message": "Watch history entry removed."}
+
+    @_tool_result
+    def browse_album_tracking(self, page: int = 1, username: str = "") -> dict[str, Any]:
+        """分页获取追更列表，page 从 1 开始。仅用 Cookie 登录网页端时传 username。"""
+        _require_page(page)
+        return self._parse_search_page(self.get_client().album_tracking(page=page, username=username))
+
+    @_tool_result
+    def check_album_tracking(self, album_id: str) -> dict[str, Any]:
+        """查询系列作品的追更状态 tracked（仅 API）。单本即使已追更也会返回 false。"""
+        aid = _album_id(album_id)
+        return {"album_id": aid, "tracked": self.get_client().is_album_tracked(aid)}
+
+    @_tool_result
+    def toggle_album_tracking(self, album_id: str) -> dict[str, Any]:
+        """切换一次追更状态（仅 API）。重复操作会撤销前一次切换，结果不明时先查询状态。"""
+        aid = _album_id(album_id)
+        self.get_client().toggle_album_tracking(aid)
+        return {"status": "success", "album_id": aid, "message": "Tracking toggled."}
+
+    @_tool_result
+    def get_favorite_tags(self) -> dict[str, Any]:
+        """读取当前账号收藏的标签列表 tags（仅 API）。"""
+        return {"tags": self.get_client().get_favorite_tags()}
+
+    @_tool_result
+    def update_favorite_tags(self, tags: list[str] | str, action: str = "add") -> dict[str, Any]:
+        """添加（add）或移除（remove）收藏标签。tags 为字符串列表或英文逗号分隔的字符串，仅 API 支持。"""
+        if action not in ("add", "remove"):
+            raise ValueError("action must be add or remove")
+        items = tags.split(",") if isinstance(tags, str) else tags
+        names = [item.strip() for item in items if item.strip()]
+        if not names:
+            raise ValueError("tags must not be empty")
+        self.get_client().update_favorite_tags(names, action=action)
+        return {"status": "success", "tags": names, "action": action, "message": "Favorite tags updated."}
+
+    @_tool_result
+    def get_user_profile(self, user_id: str = "", username: str = "") -> dict[str, Any]:
+        """读取账户资料 profile。API 默认读取登录用户，可指定 user_id；网页端使用 username。"""
+        if user_id:
+            _positive_id(user_id, "user_id")
+        profile = self.get_client().get_user_profile(user_id=user_id or None, username=username)
+        private = {"password", "password_confirm", "jwt_token", "jwttoken", "token", "cookies", "avs", "s"}
+        return {"profile": {key: value for key, value in profile.items() if key.lower() not in private}}
 
     def get_album_detail(self, album_id: str) -> dict[str, Any]:
         """
@@ -1378,7 +1630,7 @@ class JmcomicService:
 
         返回:
             包含详细信息的字典：id, title, author, likes, views,
-            tags, actors, description, chapter_count, update_time, cover_url。
+            tags, actors, description, chapter_count, related_albums, update_time, cover_url。
         """
         client = self.get_client()
         album = client.get_album_detail(album_id)

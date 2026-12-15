@@ -199,7 +199,10 @@ class TestJmcomicCompatibility(unittest.TestCase):
             "plugins": {
                 "valid": "raise",
                 "dependencies_strategy": "failed-fast",
-                "after_init": [{"plugin": "login"}],
+                "after_init": [
+                    {"plugin": "login"},
+                    {"plugin": "download_progress", "kwargs": {"log_dir": "logs", "enable_log_file": False}},
+                ],
                 "after_album": [
                     {
                         "plugin": "calibre_metadata",
@@ -341,12 +344,15 @@ class TestAlbumComments(unittest.TestCase):
         self.assertEqual(4, result["comments"][0]["likes"])
 
     def test_search_page_uses_upstream_page_number(self):
+        from jmcomic import JmSearchPage
+
         service = object.__new__(JmcomicService)
-        search_page = SimpleNamespace(content=[], total=0, page_number=6)
+        search_page = JmSearchPage(content=[], total=0, page_number=6)
 
         result = service._parse_search_page(search_page)
 
         self.assertEqual(6, result["page"])
+        self.assertNotIn("has_next_page", result)
 
 
 class TestFavorites(unittest.TestCase):
@@ -362,7 +368,8 @@ class TestFavorites(unittest.TestCase):
     def setUp(self):
         self.service = object.__new__(JmcomicService)
         self.service.logger = Mock()
-        self.client = object.__new__(JmApiClient)
+        with patch.object(JmApiClient, "after_init"):
+            self.client = JmOption.default().new_jm_client(impl="api", domain_list=["example.invalid"])
         self.service.client = self.client
         favorite_page = {
             "list": [{"id": "123", "name": "Example album"}],
@@ -397,6 +404,20 @@ class TestFavorites(unittest.TestCase):
         self.assertEqual(("123", "Example album", []), (album["id"], album["title"], album["tags"]))
         self.assertTrue(album["cover_url"])
 
+    def test_search_and_category_filters_reach_api(self):
+        self.client.get.return_value = self.response({"content": [], "total": 0})
+        self.service.search_album("test", order_by="oldest", year=2026, month=3)
+        self.assertIn("o=old", self.client.get.call_args.args[0])
+        self.assertIn("y=2026&m=3", self.client.get.call_args.args[0])
+        self.service.browse_albums(category="another", sub_category="cosplay")
+        self.assertIn("c=another_cosplay", self.client.get.call_args.args[0])
+
+    def test_expired_session_returns_login_hint(self):
+        self.client.get.return_value = SimpleNamespace(
+            status_code=401, text=json.dumps({"code": 401, "data": [], "errorMsg": "Authentication fail."})
+        )
+        self.assertIn("重新登录", self.service.browse_watch_list()["error"])
+
     def test_add_favorite_success_response(self):
         self.set_favorite(False)
 
@@ -406,7 +427,7 @@ class TestFavorites(unittest.TestCase):
             {"status": "success", "album_id": "456", "title": "Example album", "message": "漫畫添加到您最喜愛的清單！"},
             result,
         )
-        self.client.add_favorite_album.assert_called_once_with("456")
+        self.client.add_favorite_album.assert_called_once_with("456", folder_id="0")
 
     def test_add_favorite_already_saved_returns_error_without_request(self):
         self.set_favorite(True)
@@ -451,7 +472,7 @@ class TestFavorites(unittest.TestCase):
         self.assertEqual(
             {"status": "success", "album_id": "456", "title": "Example album", "message": "已收藏"}, result
         )
-        html_client.add_favorite_album.assert_called_once_with("456")
+        html_client.add_favorite_album.assert_called_once_with("456", folder_id="0")
 
     def test_html_client_returns_the_same_delete_result_shape(self):
         html_client = object.__new__(JmHtmlClient)
@@ -833,6 +854,7 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                     del username, password
                     # Upstream jmcomic 2.7.11 updates only the client, not option.auth.
                     client._user_id = "7788"
+                    client.jwt_token = "runtime-marker"
                     client.get_meta_data.return_value = {"AVS": "session_avs_token"}
 
                 client.login.side_effect = fake_login
@@ -842,6 +864,7 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                 self.assertIn("Successfully logged in as alice", msg)
                 self.assertEqual({"AVS": "session_avs_token"}, service.option.auth.get("cookies"))
                 self.assertEqual("7788", service.option.auth.get("user_id"))
+                self.assertEqual("runtime-marker", service.option.auth.get("jwt_token"))
                 self.assertEqual("alice", client._username)
 
                 update_msg = service.update_option({"download": {"threading": {"image": 32}}})
@@ -849,17 +872,20 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                 saved_yaml = option_path.read_text(encoding="utf-8")
                 self.assertNotIn("session_avs_token", saved_yaml)
                 self.assertNotIn("7788", saved_yaml)
+                self.assertNotIn("runtime-marker", saved_yaml)
                 self.assertNotIn("s3cr3t_pass", saved_yaml)
                 # Active MCP session auth remains alive when unrelated options are updated.
                 self.assertEqual({"AVS": "session_avs_token"}, service.option.auth.get("cookies"))
                 self.assertEqual("7788", service.option.auth.get("user_id"))
+                self.assertEqual("runtime-marker", service.option.auth.get("jwt_token"))
 
                 # Explicit auth update clears old session auth and writes env placeholders cleanly.
                 service.update_option(
-                    {"auth": {"username": "${JM_USERNAME}", "password": "${JM_PASSWORD}"}}
+                    {"auth": {"username": "${JM_USERNAME}", "password": "${JM_PASSWORD}", "jwt_token": "runtime-marker"}}
                 )
                 self.assertIsNone(service._session_auth)
                 updated_yaml = option_path.read_text(encoding="utf-8")
+                self.assertNotIn("jwt_token", updated_yaml)
                 self.assertIn("${JM_USERNAME}", updated_yaml)
                 self.assertIn("${JM_PASSWORD}", updated_yaml)
             finally:
@@ -925,7 +951,7 @@ class TestDailyCheckin(unittest.TestCase):
             Mock(), JmDailyCheckinResp.CODE_SUCCESS, "获得 20 JCoins", {}
         )
         result = self.service.daily_checkin()
-        self.client.daily_checkin.assert_called_once_with(user_id=None)
+        self.client.daily_checkin.assert_called_once_with(user_id=None, date=None)
         self.assertEqual(
             {
                 "status": "checked_in",
@@ -940,8 +966,8 @@ class TestDailyCheckin(unittest.TestCase):
         self.client.daily_checkin.return_value = JmDailyCheckinResp(
             Mock(), JmDailyCheckinResp.CODE_ALREADY_CHECKED_IN, "", {}
         )
-        result = self.service.daily_checkin(user_id="12345")
-        self.client.daily_checkin.assert_called_once_with(user_id="12345")
+        result = self.service.daily_checkin(user_id="12345", date="2026-12-01")
+        self.client.daily_checkin.assert_called_once_with(user_id="12345", date="2026-12-01")
         self.assertEqual(
             {
                 "status": "already_checked_in",
@@ -951,6 +977,11 @@ class TestDailyCheckin(unittest.TestCase):
             },
             result,
         )
+
+    def test_daily_checkin_rejects_invalid_date(self):
+        for value in ("2026-02-29", "20261201", "2026-2-1"):
+            self.assertEqual("error", self.service.daily_checkin(date=value)["status"])
+        self.client.daily_checkin.assert_not_called()
 
     def test_daily_checkin_rejects_invalid_user_id(self):
         for bad_uid in ("0", "-5", "abc"):
@@ -973,6 +1004,43 @@ class TestDailyCheckin(unittest.TestCase):
             },
             result,
         )
+
+    def test_album_detail_includes_related_albums_and_page_preserves_has_next_page(self):
+        from jmcomic import JmAlbumDetail, JmWatchListPage
+
+        album = JmAlbumDetail(
+            album_id="438516",
+            scramble_id="220980",
+            name="Sample Album",
+            page_count=12,
+            pub_date="2026-01-01",
+            update_date="2026-01-02",
+            likes="10",
+            views="100",
+            comment_count=0,
+            works=[],
+            actors=[],
+            tags=["tag1"],
+            authors=["AuthorA"],
+            episode_list=[("438516", "1", "Ch1")],
+            related_list=[{"id": "999", "name": "Related Work", "author": "AuthorB"}],
+            description="desc",
+        )
+        self.client.get_album_detail.return_value = album
+        detail = self.service.get_album_detail("438516")
+        self.assertEqual(
+            [{"id": "999", "title": "Related Work", "author": "AuthorB"}],
+            detail["related_albums"],
+        )
+
+        self.client.watch_list.return_value = JmWatchListPage(
+            content=[("438516", {"name": "Sample Album", "tags": []})],
+            total=1,
+            page_number=1,
+            has_next_page=True,
+        )
+        wl = self.service.browse_watch_list(page=1)
+        self.assertTrue(wl["has_next_page"])
 
 
 if __name__ == "__main__":

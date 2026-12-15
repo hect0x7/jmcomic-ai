@@ -25,15 +25,21 @@ class TestLoginScript(_JmLogStateIsolation, unittest.TestCase):
     def test_api_login_passes_custom_domain_and_catches_client_setup_failure(self):
         service = Mock()
         client = Mock()
-        client.login.return_value = SimpleNamespace(res_data={"uid": "1", "username": "tester"})
+        client.login.return_value = SimpleNamespace(
+            url="https://api.example/path/login",
+            res_data={"uid": "1", "username": "tester"},
+        )
         client.get_meta_data.return_value = {"AVS": "cookie"}
-        client.domain_list = ["api.example/path"]
-        client.current_domain = "api.example/path"
+        client.domain_list = ["dead.example", "api.example/path"]
+        client.jwt_token = "runtime-marker"
         service.option.new_jm_client.return_value = client
 
         result = login.perform_api_login(service, "tester", "password", "api.example/path")
 
         self.assertEqual("success", result["status"])
+        self.assertEqual("api.example/path", result["client_domain"])
+        self.assertTrue(result["has_jwt_token"])
+        self.assertNotIn("runtime-marker", json.dumps(result))
         service.option.new_jm_client.assert_called_once_with(impl="api", domain_list=["api.example/path"])
 
         service.option.new_jm_client.side_effect = RuntimeError("invalid domain")
@@ -115,6 +121,7 @@ class TestLoginScript(_JmLogStateIsolation, unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertEqual("success", data["status"])
         self.assertEqual("test_user", data["username"])
+        self.assertNotIn("test_avs", json.dumps(data))
         self.assertIn("api", data["results"])
         self.assertIn("html", data["results"])
 
@@ -229,6 +236,7 @@ class TestLoginScript(_JmLogStateIsolation, unittest.TestCase):
             "status": "success",
             "uid": "12345",
             "username": "test_user",
+            "has_jwt_token": True,
             "avs_cookie": "test_avs_123",
             "client_domain": "api.test",
         }
@@ -272,6 +280,7 @@ class TestLoginScript(_JmLogStateIsolation, unittest.TestCase):
             "status": "success",
             "uid": "12345",
             "username": "test_user",
+            "has_jwt_token": True,
             "avs_cookie": "test_avs_123",
             "client_domain": "api.test",
         }

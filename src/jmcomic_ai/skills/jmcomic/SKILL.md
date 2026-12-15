@@ -1,6 +1,6 @@
 ---
 name: jmcomic
-description: Search, browse, inspect album-specific or site-wide comments, list favorite folders, browse, add, and delete favorites, perform daily check-in, and download manga from JMComic (18comic), obtain the latest Android APK from hect0x7/JMComic-APK, and invoke the upstream jm-view-server `jms` command for local reading. Use for manga discovery, ranking, comment analysis, favorites, daily check-in, downloads, post-processing, configuration, requests to download the JMComic APK, requests to start a local or phone-accessible manga reader, and download-then-read workflows.
+description: Search JMComic (18comic) by date and category, discover weekly picks and serializations, manage favorites and tags, read and post comments, check in, like albums, manage history and tracking, view profiles, and download or export manga. Use for rankings, configuration, the latest Android APK from hect0x7/JMComic-APK, local or phone reading via upstream jm-view-server (jms), and download-then-read workflows.
 ---
 
 # JMComic Skill
@@ -44,7 +44,26 @@ Use `post_process` for images already on disk. ZIP, PDF, and long-image exports 
 Pages are ordered naturally (1, 2, 10). PDF supports `encrypt: {type: random}` as well as
 fixed passwords; read `references/reference.md` for encryption dependencies and log handling.
 
+### Search and discovery
+
+- `search_album(keyword, page=1, main_tag=0, order_by="latest", time_range="all", category="all", year=None, month=None)`
+  supports `oldest` on the mobile API. Use `year` and `month` (1–12) for API date filters. HTML requires a year for a month filter.
+- `browse_albums(category="all", time_range="all", order_by="latest", page=1, sub_category=None)`
+  supports category pairs such as `another` + `cosplay`. See `references/browse_albums.md` for allowed values.
+- `get_week_picks(category_id="", week_type="manga", page=1, include_catalog=False)` defaults to the latest issue.
+  Choose `manga` or `another`. Request `catalog` for issue IDs and sections. Weekly picks differ from weekly rankings.
+- `browse_serialization(weekday="0", category="all", page=1)` lists completed works (`0`) or updates (`1`–`7`)
+  in `all`, `manga` or `hanman`. HTML returns weekly picks and serialization on a single page.
+- `get_hot_tags()` returns `tags`. `browse_latest_albums(page=1)` and API-only `get_random_recommendations()`
+  return album pages. Their API `total_count` counts this page only. Stop paging latest when empty.
+- `get_album_detail(album_id)` includes `related_albums` with `id`, `title` and `author`.
+
 ### Album Comments
+
+Use `post_album_comment(album_id, comment, reply_comment_id="")` for a new comment or a reply.
+It returns `comment_id` when supplied by the server. `delete_album_comment(comment_id, album_id="")`
+deletes one's own comment on the API client. After an ambiguous submission, check comments before retrying.
+
 
 Use `get_album_comments(album_id: str, page: int = 1)` to read one page of comments. This is a read-only tool; it does not post comments or replies.
 
@@ -109,10 +128,9 @@ from the returned directory.
 Pagination starts at 1; `folder_id="0"` means all favorites. An empty result retains pagination and
 folder metadata. `order_by` accepts `favorite_time` (default) and `update_time`; the favorites list has
 its own upstream sort vocabulary, which differs from `browse_albums`. The service does not sort a page
-locally. Invalid arguments return an empty list with `error`; authentication and request failures
-propagate as tool errors, not empty collections.
+locally. Invalid arguments return an empty list with `error`; authentication and request failures return an `error` message.
 
-**`add_favorite_album(album_id: str)`** returns:
+**`add_favorite_album(album_id: str, folder_id: str = "0")`** returns:
 
 ```python
 {
@@ -124,7 +142,8 @@ propagate as tool errors, not empty collections.
 ```
 
 `album_id` accepts a numeric ID, a JM-prefixed ID, or an album URL and is normalized when parsing
-succeeds. The album is saved to the account's default favorites placement.
+succeeds. Use `"0"` for default placement. On the API, a move failure after adding leaves the album in
+default favorites. Check its state and use `move_favorite_album` to finish.
 Adding an album that is already saved returns `status="error"` and leaves the saved state unchanged.
 
 **`delete_favorite_album(album_id: str)`** returns the same fields and takes the same `album_id` forms.
@@ -135,9 +154,28 @@ the album `title`. Name every affected album as `title (ID)`; when `title` is em
 earlier search, browse, or detail result, or fetch the name with `get_album_detail(album_id)` or
 `python scripts/album_info.py --id ID`.
 
+### Folder management and account activity
+
+Use the following tools after login. For HTML with only cookies, supply `username` where supported.
+Write operations return `status` and `message`. If login has expired, sign in again or update the cookie.
+Keep `auth.jwt_token` and `auth.user_id` in memory. Never include credentials in reports.
+
+- `create_favorite_folder(folder_name, username="")` creates a folder. Retrieve its ID with `get_favorite_folders`.
+- `rename_favorite_folder(folder_id, folder_name, username="")` renames it. `delete_favorite_folder(folder_id, username="")`
+  requires an empty folder. `move_favorite_album(album_id, folder_id, username="")` moves a saved album.
+  These operations require a real positive folder ID whenever an ID is supplied.
+- `like_album(album_id)` likes an album. `browse_watch_list(page=1, username="")` reads history.
+  `delete_watch_list(album_id)` removes one history entry.
+- `browse_album_tracking(page=1, username="")` returns tracked albums. API-only `check_album_tracking(album_id)`
+  returns `tracked` for series. Standalone albums can return false even when listed. API-only
+  `toggle_album_tracking(album_id)` reverses the current state. Check before repeating.
+- API-only `get_favorite_tags()` returns `tags`. `update_favorite_tags(tags, action="add")` accepts a list
+  or comma-separated string and supports `add` or `remove`.
+- `get_user_profile(user_id="", username="")` returns `profile`. The API uses user ID, HTML uses username.
+
 ### Daily Check-in
 
-**`daily_checkin(user_id: str = "")`** executes the account's daily check-in on either the API or HTML client and returns:
+**`daily_checkin(user_id: str = "", date: str = "")`** executes the account's daily check-in on either the API or HTML client and returns:
 
 ```python
 {
@@ -148,6 +186,7 @@ earlier search, browse, or detail result, or fetch the name with `get_album_deta
 }
 ```
 
+Leave `date` empty for today. Supply a valid `YYYY-MM-DD` for API make-up check-in.
 Requires an authenticated session (`login` in the same MCP session, top-level `auth.username`/`auth.password`
 in `option.yml`, or valid session cookies). On the API client, `user_id` is resolved automatically after
 `login` or top-level `auth` login, and only needs to be passed explicitly for Cookie-only API configurations;
@@ -266,6 +305,10 @@ The `scripts/` directory provides utility tools for common tasks. All tools supp
 
 | Script | Purpose |
 | :--- | :--- |
+| `discovery.py` | Weekly picks, serialization, hot tags, latest updates and random recommendations. |
+| `manage_favorite_folder.py` | Create, rename or delete empty folders and move favorites. |
+| `comment_action.py` | Post, reply and delete comments. |
+| `account_activity.py` | Likes, history, tracking, favorite tags and profile. |
 | `doctor.py` | Environment diagnostics: Python version, deps, config status, network/domain checks. |
 | `check_domains.py` | Comprehensive domain health checker: tests latency, HTTP status, redirect chains (301/302), Cloudflare WAF challenges (403), and SSL validity across API and HTML candidate domains; outputs best recommended domains. |
 | `login.py` | Authenticate with JMComic (API/HTML/both), query user statistics (UID, coins, EXP, level, favorites), and persist session cookies (`--save`) or top-level `auth` config (`--save-auth env\|password`) to `option.yml`. |
@@ -292,18 +335,22 @@ The following table clarifies how script CLI parameters map to MCP tools.
 
 | Script | Target Tool | Mapping Level | Notes |
 | :--- | :--- | :--- | :--- |
-| `search_export.py` | `search_album` / `browse_albums` | Partial | `--keyword` maps to `search_album`; `--ranking` / `--category` maps to `browse_albums`. Ranking is a convenience mode based on `time_range` + configurable sort, not a separate backend API. |
+| `discovery.py` | `get_week_picks`, `browse_serialization`, `get_hot_tags`, `browse_latest_albums`, `get_random_recommendations` | High | `week`, `serialization`, `hot-tags`, `latest`, `random` |
+| `manage_favorite_folder.py` | `create_favorite_folder`, `rename_favorite_folder`, `delete_favorite_folder`, `move_favorite_album` | High | `create`, `rename`, `delete`, `move` |
+| `comment_action.py` | `post_album_comment`, `delete_album_comment` | High | `post`, `delete` |
+| `account_activity.py` | Account activity tools above | High | See `references/scripts.md` for all nine commands. |
+| `search_export.py` | `search_album` / `browse_albums` | Partial | `--keyword` maps to `search_album`; `--ranking` / `--category` maps to `browse_albums`. Use `--year`, `--month` and `--order-by oldest` for search or `--sub-category` with `--category`. |
 | `post_process.py` | `post_process` | High | `--id`→`album_id`, `--type`→`process_type`, optional flags to `params`. `--dir-rule` + `--base-dir` map to `params.dir_rule`. |
 | `album_info.py` | `get_album_detail` | Partial | Batch wrapper over repeated single-album calls; output format is script-defined. |
 | `album_comments.py` | `get_album_comments` | High | `--id` maps to `album_id`, `--page` maps to `page`, and the JSON response preserves the MCP result shape. |
 | `forum_comments.py` | `get_forum_comments` | High | `--page` maps to `page`, and each returned comment preserves its source `album_id`. |
 | `favorite_folders.py` | `get_favorite_folders` | High | `--username` maps to `username`; JSON preserves the MCP result shape. |
 | `favorite_albums.py` | `browse_favorite_albums` | High | `--folder-id`, `--page`, `--order-by`, `--username` map to the corresponding tool arguments. |
-| `add_favorite_album.py` | `add_favorite_album` | High | `--id` maps to `album_id`; an error result exits non-zero. |
+| `add_favorite_album.py` | `add_favorite_album` | High | `--id` and `--folder-id` map to `album_id` and `folder_id`; an error result exits non-zero. |
 | `delete_favorite_album.py` | `delete_favorite_album` | High | `--id` maps to `album_id`; an error result exits non-zero. |
-| `daily_checkin.py` | `daily_checkin` | High | `--user-id` maps to `user_id`; JSON preserves the MCP result shape, and `status="error"` exits non-zero. |
+| `daily_checkin.py` | `daily_checkin` | High | `--user-id` and `--date` map to `user_id` and `date`; JSON preserves the MCP result shape, and `status="error"` exits non-zero. |
 | `download_covers.py` | `download_cover` | Partial | Batch wrapper over repeated cover calls. |
-| `ranking_tracker.py` | `browse_albums` | Partial | Uses time-range/category browse semantics and exports snapshots. |
+| `ranking_tracker.py` | `browse_albums` | Partial | Filters rankings by `--category` and `--sub-category` and exports snapshots. |
 | `batch_download.py` | `plan_download` / `download_batch` / task lifecycle | High | Shared native batch engine; `--background` launches an independent CLI worker. Query/cancel/retry with `jmai task`. |
 | `download_photo.py` | `plan_download` / `download_batch` / task lifecycle | High | Same batch engine with chapter mode fixed; supports `--background`. |
 | `validate_config.py` | `update_option` (adjacent) | None | Validation/format conversion utility; not a direct MCP tool wrapper. |

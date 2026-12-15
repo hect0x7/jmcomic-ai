@@ -19,6 +19,8 @@
 
 **JMComic AI** 是为 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python) 提供的 **AI Skills 增强** 和 **MCP (Model Context Protocol) 支持**。
 
+依赖 `jmcomic >= 2.7.16, < 3.0.0`。提供 **42 个 MCP 工具**和 **23 个 CLI 脚本**，覆盖内容发现、收藏与评论、账号互动、下载和导出。
+
 ![项目介绍](https://raw.githubusercontent.com/hect0x7/hect0x7/master/images/jmcomic-intro-main.png)
 
 传统的爬虫工具虽然高效，但在处理模糊需求时往往力不从心。你必须记住精确的 ID 或关键字，还要手动配置各种参数。
@@ -147,7 +149,7 @@ skills/jmcomic/
 │   ├── ecosystem.md                # APK 获取、本地阅读与下载后承接流程
 │   ├── scripts.md                  # 脚本的完整使用手册
 │   └── examples.md                 # 端到端使用范例
-└── 📂 scripts/                     # 19 个即用 CLI 脚本
+└── 📂 scripts/                     # 23 个即用 CLI 脚本
     ├── _script_utils.py            # 内部公共逻辑（导入错误诊断）
     ├── doctor.py                   # 🩺 环境诊断
     ├── check_domains.py            # 🌐 域名健康检查
@@ -155,6 +157,10 @@ skills/jmcomic/
     ├── download_photo.py           # 📥 单章下载
     ├── search_export.py            # 🔍 搜索并导出 CSV/JSON
     ├── album_info.py               # 📋 本子详情查询
+    ├── discovery.py                # 每周必看、连载、热词、最新与随机推荐
+    ├── account_activity.py         # 点赞、观看历史、追更、收藏标签和个人资料
+    ├── manage_favorite_folder.py   # 管理收藏夹、移动收藏
+    ├── comment_action.py           # 发表评论、回复和删评
     ├── album_comments.py           # 💬 评论与回复查询
     ├── forum_comments.py           # 🌐 全站最新评论查询
     ├── favorite_folders.py         # 📁 获取收藏夹目录
@@ -166,7 +172,7 @@ skills/jmcomic/
     ├── post_process.py             # 📦 后处理（ZIP/PDF/长图）
     ├── validate_config.py          # ✅ 配置校验与格式转换
     ├── login.py                    # 🔐 登录与会话管理
-    ├── daily_checkin.py            # 📅 每日签到
+    ├── daily_checkin.py            # 📅 每日签到与补签
     └── download_latest_apk.py      # 📱 下载最新安卓 APK
 ```
 
@@ -188,11 +194,18 @@ skills/jmcomic/
 
 | 工具 | 功能 | 关键参数 |
 |:---|:---|:---|
-| `search_album` | 关键词搜索本子 | `keyword`, `order_by`, `time_range`, `main_tag` |
-| `browse_albums` | 分类浏览 + 排行榜（统一接口） | `category`, `order_by`, `time_range` |
-| `get_album_detail` | 获取本子详情（作者/标签/浏览量等） | `album_id` |
+| `search_album` | 按关键词和年月搜索，API 支持 `oldest` | `keyword`, `order_by`, `time_range`, `main_tag`, `year`, `month` |
+| `browse_albums` | 分类浏览 + 排行榜（统一接口） | `category`, `sub_category`, `order_by`, `time_range` |
+| `get_album_detail` | 获取本子详情及相关推荐 | `album_id` |
 | `get_album_comments` | 获取评论、剧透标记与多层回复 | `album_id`, `page` |
 | `get_forum_comments` | 获取全站最新评论及来源本子 | `page` |
+| `get_week_picks` | 每周必看和期数目录 | `category_id`, `week_type`, `page`, `include_catalog` |
+| `browse_serialization` | 连载与已完结作品 | `weekday`, `category`, `page` |
+| `get_hot_tags` | 热门标签 | 无 |
+| `browse_latest_albums` | 最新更新 | `page` |
+| `get_random_recommendations` | 随机推荐（API） | 无 |
+| `post_album_comment` | 发表评论或回复 | `album_id`, `comment`, `reply_comment_id` |
+| `delete_album_comment` | 删除自己的评论（API） | `comment_id`, `album_id` |
 
 ### 收藏
 
@@ -200,7 +213,11 @@ skills/jmcomic/
 |:---|:---|:---|
 | `get_favorite_folders` | 获取收藏夹目录（`id`、`name`） | `username` |
 | `browse_favorite_albums` | 分页浏览收藏，返回本子摘要及总数 | `folder_id`, `page`, `order_by`, `username` |
-| `add_favorite_album` | 添加收藏，返回操作状态及结果消息 | `album_id` |
+| `add_favorite_album` | 加入默认或指定收藏夹 | `album_id`, `folder_id` |
+| `create_favorite_folder` | 新建收藏夹 | `folder_name`, `username` |
+| `rename_favorite_folder` | 重命名收藏夹 | `folder_id`, `folder_name`, `username` |
+| `delete_favorite_folder` | 删除空收藏夹 | `folder_id`, `username` |
+| `move_favorite_album` | 移动已收藏的本子 | `album_id`, `folder_id`, `username` |
 | `delete_favorite_album` | 删除收藏，返回操作状态及结果消息 | `album_id` |
 
 ### 下载
@@ -228,8 +245,17 @@ skills/jmcomic/
 | 工具 | 功能 | 说明 |
 |:---|:---|:---|
 | `update_option` | 动态修改运行时配置 | 支持嵌套路径（如 `download.threading.image: 50`），安全保留 `${ENV_VAR}` 占位符 |
-| `login` | 登录 JMComic 账户 | 同步当前 MCP 会话认证态（不将明文密码或会话 Cookie 写回本地配置） |
-| `daily_checkin` | 执行账户每日签到 | 自动复用已登录账户 ID，区分首次签到与今日已签 |
+| `login` | 登录 JMComic 账户 | 会话复用 Cookie、用户 ID 和 JWT，登录工具仅在内存中保存认证态 |
+| `daily_checkin` | 签到或补签 | 可传 `user_id`，API 支持 `date`（YYYY-MM-DD） |
+| `like_album` | 点赞 | `album_id` |
+| `browse_watch_list` | 查看观看历史 | `page`, `username` |
+| `delete_watch_list` | 删除单条观看记录 | `album_id` |
+| `browse_album_tracking` | 查看追更列表 | `page`, `username` |
+| `check_album_tracking` | 查询系列追更状态（API） | `album_id` |
+| `toggle_album_tracking` | 切换追更状态（API） | `album_id`，重复调用会再次切换 |
+| `get_favorite_tags` | 查看收藏标签（API） | 无 |
+| `update_favorite_tags` | 增删收藏标签（API） | `tags`, `action` |
+| `get_user_profile` | 查看个人资料 | `user_id`（API）或 `username`（网页端） |
 
 ### MCP Resources（知识资源）
 

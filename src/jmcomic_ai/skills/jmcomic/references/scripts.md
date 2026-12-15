@@ -69,6 +69,9 @@ python scripts/doctor.py
 
 Test latency, HTTP status, redirect chains (301/302), and Cloudflare WAF challenges (403) across all candidate JMComic domains:
 
+Built-in API fallbacks for jmcomic 2.7.16 are `www.cdnutc.club`, `www.cdnutc.cc`,
+`www.cdngwc.net`, `www.cdngwc.club` and `www.cdnutc.me`.
+
 HTML candidates keep any path published by JMComic (for example `jm-88.cc/ZNPJam`); API candidates must return the expected `/setting` response envelope before they are recommended.
 
 ```bash
@@ -174,6 +177,8 @@ Search albums and export results to CSV or JSON:
 ```bash
 # Search by keyword
 python scripts/search_export.py --keyword "搜索词" --output results.csv
+python scripts/search_export.py --keyword "搜索词" --year 2026 --month 3 --order-by oldest --output march.json
+python scripts/search_export.py --category another --sub-category cosplay --output cosplay.csv
 
 # Get daily ranking
 python scripts/search_export.py --ranking day --output ranking.json
@@ -200,6 +205,69 @@ python scripts/search_export.py --keyword "搜索词" --tags "tag-a,tag-b" --out
 # Enrich each album with likes / views / chapter_count / author (one extra request per album)
 python scripts/search_export.py --keyword "搜索词" --enrich --output enriched.json
 ```
+
+`oldest` is specific to API search. HTML month filters require a year.
+
+## Discovery and account commands
+
+These four scripts accept `--option PATH` after the subcommand. They print one JSON result.
+Service errors exit 1. Use authenticated sessions for writes and personal data.
+For HTML with cookies alone, add `--username YOUR_USERNAME` to folder, history, tracking list and profile queries.
+
+### `discovery.py`
+
+```bash
+python scripts/discovery.py week --include-catalog
+python scripts/discovery.py week --category-id 5 --week-type another --page 1
+python scripts/discovery.py serialization --weekday 2 --category manga --page 1
+python scripts/discovery.py hot-tags
+python scripts/discovery.py latest --page 2
+python scripts/discovery.py random
+```
+
+Use `catalog.categories` for issue IDs. `week` defaults to the latest manga issue.
+Serialization accepts `0` for completed series or `1`–`7` for updates, with `all`, `manga` or `hanman`.
+`random` requires the API. Latest and random API totals count only the returned page.
+
+### `manage_favorite_folder.py`
+
+```bash
+python scripts/manage_favorite_folder.py create --folder-name Reading
+python scripts/favorite_folders.py
+python scripts/manage_favorite_folder.py rename --folder-id 4 --folder-name Archive
+python scripts/manage_favorite_folder.py move --album-id 123456 --folder-id 4
+python scripts/manage_favorite_folder.py delete --folder-id 5
+```
+
+Look up IDs after creation. Move requires an existing favorite and a positive folder ID. Delete only empty folders.
+
+### `comment_action.py`
+
+```bash
+python scripts/comment_action.py post --album-id 123456 --comment "Example"
+python scripts/comment_action.py post --album-id 123456 --reply-comment-id 7 --comment "Reply"
+python scripts/comment_action.py delete --comment-id 7 --album-id 123456
+```
+
+Delete requires the API and accepts an optional album ID. Check existing comments before retrying a timed-out post.
+
+### `account_activity.py`
+
+```bash
+python scripts/account_activity.py like --album-id 123456
+python scripts/account_activity.py watch-list --page 1
+python scripts/account_activity.py delete-watch --album-id 123456
+python scripts/account_activity.py tracking --page 1
+python scripts/account_activity.py is-tracked --album-id 123456
+python scripts/account_activity.py toggle-tracking --album-id 123456
+python scripts/account_activity.py favorite-tags
+python scripts/account_activity.py update-tags --tags "tag-a,tag-b" --action remove
+python scripts/account_activity.py profile --user-id 42
+```
+
+`is-tracked`, `toggle-tracking`, `favorite-tags` and `update-tags` require the API. Each toggle
+reverses the previous state. For single albums check the tracking list. Tag updates default to `add`.
+Omit `--user-id` after API login to use the current profile.
 
 ## 📖 `album_info.py` - Album Information Query
 
@@ -297,7 +365,10 @@ python scripts/login.py -u YOUR_USERNAME -p YOUR_PASSWORD --json
 | `--option` | Path to `option.yml` file | System default |
 | `--json` | Output structured JSON result | `False` |
 
-The script delegates HTML login validation to `jmcomic>=2.7.11`, which rejects the HTTP 200 error response returned for an invalid password. A failed implementation or failed save update exits non-zero.
+The login JSON reports `has_avs_cookie` and, on API login, `has_jwt_token`. The validator reports
+JWT presence only. For expired sessions, sign in again or replace the saved cookie.
+
+The script delegates HTML login validation to `jmcomic>=2.7.16`, which rejects the HTTP 200 error response returned for an invalid password. A failed implementation or failed save update exits non-zero.
 
 Saving with `--save` writes `AVS` to `auth.cookies.AVS` (plus `auth.username` when known) alongside `client.postman.meta_data.cookies.AVS` for backward compatibility, ensuring subsequent CLI scripts (`favorite_albums.py`, `daily_checkin.py`, etc.) run with an authenticated session. `--save-auth env` is recommended when keeping secrets in environment variables rather than `option.yml`.
 
@@ -308,6 +379,7 @@ Perform daily JMComic check-in (supporting both API and HTML clients) and print 
 ```bash
 # Check in using credentials or cookies configured in option.yml
 python scripts/daily_checkin.py
+python scripts/daily_checkin.py --date 2026-12-01  # API make-up check-in
 
 # API Cookie-only configuration without recorded user_id: pass explicit numeric user ID
 python scripts/daily_checkin.py --user-id 123456 --output checkin.json
@@ -320,6 +392,7 @@ python scripts/daily_checkin.py --option /path/to/option.yml
 
 | Parameter | Tool argument | Default |
 | :--- | :--- | :--- |
+| `--date` | `date` | Today if omitted, otherwise YYYY-MM-DD (API only) |
 | `--user-id` | `user_id` | Empty; auto-resolved after login / top-level `auth` login (ignored by HTML client) |
 | `--output` | N/A | Optional JSON export file path |
 | `--option` | N/A | System default `option.yml` |
@@ -370,11 +443,12 @@ Returns `albums`, `total_count`, `page`, and `folder_id`, preserving the MCP res
 
 ```bash
 python scripts/add_favorite_album.py --id 123456
-python scripts/add_favorite_album.py --id JM123456 --option /path/to/option.yml
+python scripts/add_favorite_album.py --id JM123456 --folder-id 4 --option /path/to/option.yml
 ```
 
 `--id` maps to `album_id` and accepts a numeric ID, JM-prefixed ID, or album URL. The script saves the
-album to the account's default favorites placement and prints `status`, `album_id`, `title`, and
+album to `--folder-id` (default `0`). The API adds then moves it. A failed move leaves the
+album in default favorites. The script prints `status`, `album_id`, `title`, and
 `message` as JSON to stdout. An album that is already saved returns `status="error"` and stays unchanged;
 `status="error"` exits with code 1.
 
@@ -415,6 +489,7 @@ Track and export ranking changes over time:
 ```bash
 # Get current daily ranking
 python scripts/ranking_tracker.py --period day --output daily_ranking.json
+python scripts/ranking_tracker.py --period week --category single --sub-category youth --output youth.csv
 
 # Get multiple pages of weekly ranking
 python scripts/ranking_tracker.py --period week --max-pages 3 --output weekly_top.csv

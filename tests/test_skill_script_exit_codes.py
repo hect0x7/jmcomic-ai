@@ -68,7 +68,7 @@ class TestSkillScriptExitCodes(unittest.TestCase):
             self.assertEqual(1, exit_context.exception.code)
 
     def test_ranking_failure_exits_nonzero(self):
-        args = SimpleNamespace(period="day", all=False, max_pages=1, output="ranking.json", option=None, add_timestamp=False)
+        args = SimpleNamespace(period="day", all=False, category="all", sub_category=None, max_pages=1, output="ranking.json", option=None, add_timestamp=False)
         with (
             patch.object(ranking_tracker, "parse_args", return_value=args),
             patch.object(ranking_tracker, "JmcomicService"),
@@ -111,7 +111,7 @@ class TestSkillScriptExitCodes(unittest.TestCase):
         self.assertEqual(1, exit_context.exception.code)
 
     def test_daily_checkin_error_exits_nonzero(self):
-        args = SimpleNamespace(user_id="", output=None, option=None)
+        args = SimpleNamespace(user_id="", date="", output=None, option=None)
         service = Mock()
         service.daily_checkin.return_value = {
             "status": "error",

@@ -702,6 +702,7 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
             page_count=25,
             pub_date="2026-01-01",
             episode_list=[("11", "1", "Part 1"), ("12", "2", "Part 2")],
+            related_list=[],
             update_date="today",
         )
 
@@ -720,7 +721,7 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
     async def test_task_snapshot_isolates_auth_and_preserves_dollar_brace_passwords(self):
         self.service.option.auth["username"] = "task_user"
         self.service.option.auth["password"] = "${literal_password_value}"
-        self.service.option.update_auth(cookies={"AVS": "snapshot_avs"}, user_id="42")
+        self.service.option.update_auth(cookies={"AVS": "snapshot_avs"}, user_id="42", jwt_token="task-marker")
 
         ready = threading.Event()
         proceed = threading.Event()
@@ -734,6 +735,7 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
             captured["password"] = option_arg.auth.get("password")
             captured["cookies"] = dict(option_arg.auth.get("cookies") or {})
             captured["user_id"] = option_arg.auth.get("user_id")
+            captured["jwt_token"] = option_arg.auth.get("jwt_token")
             return self.result(jm_id)
 
         with patch.object(JmOption, "download_album", download):
@@ -750,6 +752,8 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("${literal_password_value}", captured["password"])
         self.assertEqual({"AVS": "snapshot_avs"}, captured["cookies"])
         self.assertEqual("42", captured["user_id"])
+        self.assertEqual("task-marker", captured["jwt_token"])
+        self.assertNotIn("task-marker", Path(report["report_path"]).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

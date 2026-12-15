@@ -113,9 +113,11 @@ Network client configuration.
 - **`retry_times`**: Integer, retries after the initial request (default: 5). Requests prefer domains with fewer failures; image requests can switch image hosts. The legacy `advanced_retry` plugin is no longer needed.
 
 - **`postman`**: Request configuration
-  - **`type`**: HTTP backend implementation (default: `cffi`)
+  - **`type`**: `curl_cffi` (default, alias `cffi`) or `curl_cffi_session` for session reuse.
+    Upstream removed the requests backends in 2.7.15 and maps `requests` and `requests-session`
+    to the corresponding curl backends. JMComic AI also normalizes `requests_session` when loading options.
   - **`meta_data`**: Metadata for requests
-    - **`impersonate`**: Browser TLS fingerprint (default: `chrome110`)
+    - **`impersonate`**: Browser TLS fingerprint (default: `chrome`)
     - **`proxies`**: Proxy configuration
       - `null`: No proxy
       - `system`: Use system proxy (default)
@@ -154,7 +156,12 @@ client:
 
 ## auth
 
-Top-level account authentication settings introduced in `option v2.1` (`jmcomic >= 2.7.11`).
+Top-level account authentication uses `option v2.1`. API login supplies runtime `auth.user_id`,
+`auth.cookies` and, when issued, `auth.jwt_token`. The upstream client sends the JWT as a Bearer
+credential for the matching session. Explicit MCP login survives unrelated option updates.
+Updating `auth` clears that session. Task snapshots hold their own in-memory copy.
+`update_option` omits user ID and JWT and preserves explicitly configured cookies and placeholders.
+On `AuthExpiredException`, log in again or refresh the configured cookie before retrying.
 
 ### Fields
 
@@ -217,8 +224,13 @@ Show the upstream Rich album/chapter progress UI and write complete logs to a fi
 - plugin: download_progress
   kwargs:
     log_file: jmcomic-download.log
+    log_dir: ./logs
+    enable_log_file: true
     terminal_log_lines: 6
 ```
+
+`log_dir` applies only to relative `log_file` paths. Set `enable_log_file: false` to disable the
+plugin file while keeping terminal progress. JMComic AI task logs are configured independently.
 
 Use this only for direct interactive-terminal workflows. Do not enable it for `jmai` MCP/stdio
 downloads, which already report progress through MCP Context and return an isolated task log.

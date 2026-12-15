@@ -56,7 +56,9 @@ class TestSkillPlatformCli(unittest.TestCase):
             self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "SKILL.md").is_file())
             self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "album_comments.py").is_file())
             self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "forum_comments.py").is_file())
-            self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "daily_checkin.py").is_file())
+            scripts = home_dir / ".claude" / "skills" / "jmcomic" / "scripts"
+            for name in ("daily_checkin", "account_activity", "comment_action", "discovery", "manage_favorite_folder"):
+                self.assertTrue((scripts / f"{name}.py").is_file())
             self.assertFalse((home_dir / ".agents" / "skills" / "jmcomic").exists())
             self.assertFalse((home_dir / ".gemini" / "skills" / "jmcomic").exists())
 
