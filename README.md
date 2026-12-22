@@ -13,6 +13,12 @@
 
 > 🛠️ **开发者注意**：如果你想为项目贡献代码，请务必查看 [**贡献指南**](.github/CONTRIBUTING.md)，其中包含了开发环境搭建、项目结构说明以及 `reference` 参考源码库的使用方法。
 
+<div align="center">
+
+https://github.com/user-attachments/assets/98f6ca35-9b74-4f93-ab00-444455630075
+
+</div>
+
 ---
 
 ## 📖 项目简介
