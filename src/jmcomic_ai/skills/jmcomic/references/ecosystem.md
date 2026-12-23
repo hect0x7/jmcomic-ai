@@ -35,6 +35,23 @@ For requests such as "start a local reader" or "download and open this manga":
    unless the user explicitly requests phone or LAN access, and do not expose an unprotected reader to
    the network. Keep the foreground command running and report the URL printed by `jms`.
 
+### Metadata Integration with `jm-view-server` and Third-Party Readers
+
+Setting `download.metadata: true` in `option.yml` generates `meta_jm.yml` inside each downloaded
+chapter directory (containing title, authors, tags, description, and chapter info; never personal
+account state). `jm-view-server` (`jms`) automatically reads `meta_jm.yml` to display formal titles,
+author/tag filters, and chapter navigation.
+
+- Use `download.metadata: [jms, comicinfo, calibre]` to also emit `ComicInfo.xml` (for Komga, Kavita,
+  and Mihon) and `metadata.opf` (for Calibre, using a built-in zero-dependency generator with no need
+  to install `jmcomic-calibre`).
+- For albums already on disk, backfill metadata without re-downloading via `post_process`
+  (`process_type="metadata"`) or `python scripts/post_process.py --id <album_id> --type metadata --targets jms,comicinfo`.
+- Downstream Python scripts that inspect local manga directories can use upstream `jmcomic`'s
+  top-level readers `read_dir_metadata(dirpath)`, `read_metadata_file(filepath)`, and
+  `find_metadata_files(dirpath)` (priority order: `meta_jm.yml` > `meta_jm.json` > `ComicInfo.xml` >
+  `metadata.opf`).
+
 ## Continue After a Download
 
 After a successful album or chapter download, report the absolute path and offer the local reader as

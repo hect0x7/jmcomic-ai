@@ -175,7 +175,8 @@ class DownloadTasks:
                 for field in ("download", "client", "plugins", "auth")
                 if hasattr(self.service.option, field)
             }
-            option = self.service.option.copy_option()
+            with jm_task_context(cli_json_mode=True):
+                option = self.service.option.copy_option()
             for field, snapshot in source_snapshots.items():
                 original = getattr(self.service.option, field)
                 setattr(self.service.option, field, type(original)(copy.deepcopy(snapshot)))

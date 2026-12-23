@@ -25,7 +25,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "jmcomic>=2.7.16,<3.0.0",
+    "jmcomic>=2.7.17",
     "mcp",
     "typer",
     "watchdog>=6.0.0",

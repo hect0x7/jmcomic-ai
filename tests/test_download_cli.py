@@ -139,7 +139,7 @@ class TestConfigurationInputErrors(unittest.TestCase):
                 }),
                 patch.object(JmcomicService, "_setup_logging", autospec=True,
                              side_effect=lambda service, log_path: setattr(service, "logger", Mock())),
-                patch("jmcomic_ai.core.create_option_by_file", side_effect=cancellation),
+                patch("jmcomic_ai.core._load_option_file_safely", side_effect=cancellation),
                 patch.object(JmcomicService, "get_client") as client,
                 self.assertRaises(DownloadCancelledException) as stopped,
             ):

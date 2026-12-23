@@ -276,6 +276,26 @@
                                 ".jpg",
                                 ".png"
                             ]
+                        },
+                        "allowed_suffix": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            },
+                            "default": null,
+                            "description": "Download only images whose original file extension matches this whitelist (e.g., ['.gif']). null downloads all images",
+                            "examples": [
+                                [
+                                    ".gif"
+                                ],
+                                [
+                                    ".webp",
+                                    ".jpg"
+                                ]
+                            ]
                         }
                     }
                 },
@@ -295,6 +315,125 @@
                             "description": "Max concurrent chapter downloads (defaults to CPU thread count)"
                         }
                     }
+                },
+                "metadata": {
+                    "oneOf": [
+                        {
+                            "type": "null"
+                        },
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "string",
+                            "enum": [
+                                "jms",
+                                "comicinfo",
+                                "calibre"
+                            ]
+                        },
+                        {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "jms",
+                                    "comicinfo",
+                                    "calibre"
+                                ]
+                            }
+                        }
+                    ],
+                    "default": null,
+                    "description": "Generate manga metadata files in each chapter directory during download (title, authors, tags, chapters; excludes personal account state). true enables 'jms' (meta_jm.yml for jm-view-server); pass a target or list of targets from 'jms', 'comicinfo' (ComicInfo.xml), and 'calibre' (metadata.opf)."
+                },
+                "cover": {
+                    "oneOf": [
+                        {
+                            "type": "null"
+                        },
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "string",
+                            "examples": [
+                                "",
+                                "_3x4"
+                            ]
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "size": {
+                                    "type": "string",
+                                    "default": "",
+                                    "examples": [
+                                        "",
+                                        "_3x4"
+                                    ],
+                                    "description": "Cover size suffix ('' for detail-page original, '_3x4' for search-page size)"
+                                },
+                                "dir_rule": {
+                                    "oneOf": [
+                                        {
+                                            "type": "null"
+                                        },
+                                        {
+                                            "$ref": "#/definitions/cover_dir_rule"
+                                        }
+                                    ],
+                                    "default": null,
+                                    "description": "Optional custom output path rule. Omit or set null to save cover.jpg in the album root directory"
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    ],
+                    "default": null,
+                    "description": "Save the album cover (cover.jpg) alongside downloads. Use true for the detail-page cover in the album directory, '_3x4' for search-page size, or an object to customize size and dir_rule."
+                },
+                "progress": {
+                    "oneOf": [
+                        {
+                            "type": "null"
+                        },
+                        {
+                            "type": "boolean"
+                        },
+                        {
+                            "type": "object",
+                            "properties": {
+                                "log_file": {
+                                    "type": "string",
+                                    "default": "jmcomic-download.log",
+                                    "description": "File used by the upstream Rich progress UI for complete download logs"
+                                },
+                                "log_dir": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "default": null,
+                                    "description": "Base directory for relative log_file paths"
+                                },
+                                "enable_log_file": {
+                                    "type": "boolean",
+                                    "default": true,
+                                    "description": "Write the Rich progress log file independently of JMComic AI task logs"
+                                },
+                                "terminal_log_lines": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "default": 6,
+                                    "description": "Recent log lines displayed above the terminal progress bars"
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    ],
+                    "default": null,
+                    "description": "Enable terminal download progress bars (requires 'rich'). Use true for defaults or an object to configure log behavior. JMComic AI automatically suppresses terminal progress in MCP, CLI --json, and background tasks while preserving this setting on disk for shared use with the jmcomic CLI."
                 }
             },
             "additionalProperties": false
@@ -333,6 +472,17 @@
                     ],
                     "default": null,
                     "description": "Chinese character normalization. 'zh-cn' for simplified, 'zh-tw' for traditional, null for no conversion. Requires 'zhconv' library"
+                },
+                "replace": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "default": null,
+                    "description": "Replace substrings in resolved directory names ({ old: new })",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
                 }
             },
             "additionalProperties": false
@@ -406,7 +556,26 @@
                     "type": "array",
                     "description": "Plugins executed before downloading an album",
                     "items": {
-                        "$ref": "#/definitions/plugin"
+                        "allOf": [
+                            {
+                                "$ref": "#/definitions/plugin"
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "plugin": {
+                                            "const": "download_cover"
+                                        }
+                                    },
+                                    "required": [
+                                        "plugin"
+                                    ]
+                                },
+                                "then": {
+                                    "$ref": "#/definitions/download_cover_plugin"
+                                }
+                            }
+                        ]
                     }
                 },
                 "after_album": {
@@ -431,6 +600,51 @@
                                 "then": {
                                     "$ref": "#/definitions/calibre_metadata_plugin"
                                 }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "plugin": {
+                                            "const": "metadata"
+                                        }
+                                    },
+                                    "required": [
+                                        "plugin"
+                                    ]
+                                },
+                                "then": {
+                                    "$ref": "#/definitions/metadata_plugin"
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "plugin": {
+                                            "const": "download_cover"
+                                        }
+                                    },
+                                    "required": [
+                                        "plugin"
+                                    ]
+                                },
+                                "then": {
+                                    "$ref": "#/definitions/download_cover_plugin"
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "plugin": {
+                                            "const": "img2pdf"
+                                        }
+                                    },
+                                    "required": [
+                                        "plugin"
+                                    ]
+                                },
+                                "then": {
+                                    "$ref": "#/definitions/img2pdf_plugin"
+                                }
                             }
                         ]
                     }
@@ -446,7 +660,41 @@
                     "type": "array",
                     "description": "Plugins executed after downloading a chapter",
                     "items": {
-                        "$ref": "#/definitions/plugin"
+                        "allOf": [
+                            {
+                                "$ref": "#/definitions/plugin"
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "plugin": {
+                                            "const": "metadata"
+                                        }
+                                    },
+                                    "required": [
+                                        "plugin"
+                                    ]
+                                },
+                                "then": {
+                                    "$ref": "#/definitions/metadata_plugin"
+                                }
+                            },
+                            {
+                                "if": {
+                                    "properties": {
+                                        "plugin": {
+                                            "const": "img2pdf"
+                                        }
+                                    },
+                                    "required": [
+                                        "plugin"
+                                    ]
+                                },
+                                "then": {
+                                    "$ref": "#/definitions/img2pdf_plugin"
+                                }
+                            }
+                        ]
                     }
                 },
                 "before_image": {
@@ -474,6 +722,51 @@
         }
     },
     "definitions": {
+        "cover_dir_rule": {
+            "type": "object",
+            "required": [
+                "rule"
+            ],
+            "properties": {
+                "base_dir": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "default": null,
+                    "description": "Root directory for cover output. Supports ${ENV_VAR} placeholders; defaults to the current working directory when omitted or null"
+                },
+                "rule": {
+                    "type": "string",
+                    "description": "Output path DSL for the cover image (e.g., 'Bd/Atitle/{Aid}_cover.jpg')"
+                },
+                "normalize_zh": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "zh-cn",
+                        "zh-tw",
+                        null
+                    ],
+                    "default": null,
+                    "description": "Chinese character normalization ('zh-cn', 'zh-tw', or null). Requires 'zhconv' library"
+                },
+                "replace": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "default": null,
+                    "description": "Replace substrings in resolved path segments ({ old: new })",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                }
+            },
+            "additionalProperties": false
+        },
         "plugin": {
             "type": "object",
             "required": [
@@ -482,7 +775,7 @@
             "properties": {
                 "plugin": {
                     "type": "string",
-                    "description": "Plugin name; advanced_retry is a compatibility no-op since 2.7.12. Configure client.retry_times instead.",
+                    "description": "Plugin name. Prefer shorthand options where available (download.metadata, download.cover, download.progress, dir_rule.replace, download.image.allowed_suffix); advanced_retry is a compatibility no-op since 2.7.12 (configure client.retry_times instead).",
                     "enum": [
                         "usage_log",
                         "login",
@@ -503,6 +796,7 @@
                         "long_img",
                         "download_progress",
                         "calibre_metadata",
+                        "metadata",
                         "log_topic_filter",
                         "advanced_retry"
                     ]
@@ -556,6 +850,7 @@
                         },
                         "kwargs": {
                             "type": "object",
+                            "description": "Prefer shorthand download.progress for interactive terminals (this plugin overrides download.progress when both are configured). Suppressed automatically by JMComic AI in MCP, CLI --json, and background tasks.",
                             "properties": {
                                 "log_file": {
                                     "type": "string",
@@ -656,23 +951,31 @@
                         },
                         "kwargs": {
                             "type": "object",
+                            "description": "Prefer shorthand download.cover for standard usage (this plugin overrides download.cover when both are configured). Omit dir_rule to save cover.jpg in the album root directory automatically.",
                             "properties": {
                                 "size": {
                                     "type": "string",
-                                    "description": "Cover size (e.g., '_3x4' for search page size)"
+                                    "default": "",
+                                    "examples": [
+                                        "",
+                                        "_3x4"
+                                    ],
+                                    "description": "Cover size suffix ('' for detail-page original, '_3x4' for search-page size)"
                                 },
                                 "dir_rule": {
-                                    "type": "object",
-                                    "properties": {
-                                        "base_dir": {
-                                            "type": "string"
+                                    "oneOf": [
+                                        {
+                                            "type": "null"
                                         },
-                                        "rule": {
-                                            "type": "string"
+                                        {
+                                            "$ref": "#/definitions/cover_dir_rule"
                                         }
-                                    }
+                                    ],
+                                    "default": null,
+                                    "description": "Optional custom output path rule. Omit or set null to save cover.jpg in the album root directory"
                                 }
-                            }
+                            },
+                            "additionalProperties": false
                         }
                     }
                 }
@@ -829,6 +1132,16 @@
                                     "type": "string",
                                     "description": "Single-segment DSL; defaults to [JM{Aid}]{Atitle} for albums or [JM{Pid}]{Ptitle} for chapters"
                                 },
+                                "delete_original_file": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Delete exported source images (and generated metadata files when applicable) after successful PDF creation"
+                                },
+                                "write_metadata": {
+                                    "type": "boolean",
+                                    "default": true,
+                                    "description": "Write album/chapter title, author, description, and tags into PDF document metadata (default true; set false to disable)"
+                                },
                                 "encrypt": {
                                     "type": "object",
                                     "properties": {
@@ -906,6 +1219,7 @@
                         },
                         "kwargs": {
                             "type": "object",
+                            "description": "Prefer shorthand download.metadata: [calibre] for standard usage; use this plugin for custom dir_rule, include_cover, or Dublin Core fields. OPF generation works out of the box with a built-in zero-dependency fallback (uses installed jmcomic-calibre when available).",
                             "required": [
                                 "dir_rule"
                             ],
@@ -934,6 +1248,83 @@
                                 "fields": {
                                     "type": "object",
                                     "description": "Optional Dublin Core metadata fields (e.g., language, publisher, date, title, author)",
+                                    "additionalProperties": {
+                                        "type": "string"
+                                    }
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                }
+            ]
+        },
+        "metadata_plugin": {
+            "allOf": [
+                {
+                    "$ref": "#/definitions/plugin"
+                },
+                {
+                    "properties": {
+                        "plugin": {
+                            "const": "metadata"
+                        },
+                        "kwargs": {
+                            "type": "object",
+                            "description": "Prefer shorthand download.metadata for standard usage. Use this plugin (in after_photo or after_album) to switch jms_format to 'json' or customize Calibre options; overrides download.metadata when both are configured.",
+                            "properties": {
+                                "targets": {
+                                    "oneOf": [
+                                        {
+                                            "type": "null"
+                                        },
+                                        {
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "type": "string",
+                                            "enum": [
+                                                "jms",
+                                                "comicinfo",
+                                                "calibre"
+                                            ]
+                                        },
+                                        {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "jms",
+                                                    "comicinfo",
+                                                    "calibre"
+                                                ]
+                                            }
+                                        }
+                                    ],
+                                    "default": "jms",
+                                    "description": "Metadata targets to generate: 'jms', 'comicinfo', 'calibre', true (same as 'jms'), or a list of targets"
+                                },
+                                "jms_format": {
+                                    "type": "string",
+                                    "enum": [
+                                        "yaml",
+                                        "json"
+                                    ],
+                                    "default": "yaml",
+                                    "description": "File format for 'jms' target: 'yaml' (meta_jm.yml, default) or 'json' (meta_jm.json)"
+                                },
+                                "calibre_include_cover": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "description": "Download cover.jpg alongside metadata.opf when 'calibre' is in targets"
+                                },
+                                "calibre_fields": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ],
+                                    "default": null,
+                                    "description": "Optional Dublin Core metadata fields when 'calibre' is in targets (e.g., language, publisher, date, title, author)",
                                     "additionalProperties": {
                                         "type": "string"
                                     }

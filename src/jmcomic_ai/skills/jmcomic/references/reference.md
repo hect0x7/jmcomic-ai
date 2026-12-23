@@ -41,6 +41,10 @@ Controls where and how files are saved.
   - `zh-tw`: Convert to traditional Chinese
   - Requires `zhconv` library
 
+- **`replace`**: Substring replacement mapping for resolved directory names (optional, default: `null`)
+  - Format: `{ "old_text": "new_text" }`
+  - Example: `{ "kyockcho": "きょくちょ" }`
+
 ### Example
 
 ```yaml
@@ -48,6 +52,8 @@ dir_rule:
   base_dir: D:/downloads/jmcomic/
   rule: Bd / Aauthor / Ptitle
   normalize_zh: zh-cn
+  replace:
+    kyockcho: きょくちょ
 ```
 
 ---
@@ -63,10 +69,26 @@ Download behavior settings.
 - **`image`**: Image download settings
   - **`decode`**: Boolean, decode scrambled images (default: true)
   - **`suffix`**: String or null, force image format (e.g., `.jpg`, `.png`)
+  - **`allowed_suffix`**: Array of strings or null, download only images whose original extension matches this whitelist (e.g., `[".gif"]`; default `null` downloads all)
 
 - **`threading`**: Concurrency settings
   - **`image`**: Integer, max concurrent image downloads (positive integer, default: 20)
   - **`photo`**: Integer, max concurrent chapter downloads (default: CPU thread count)
+
+- **`metadata`**: Generate chapter metadata files alongside downloaded images (default: `null`, disabled). Excludes personal account state (favorites/likes).
+  - `true`: Emit `meta_jm.yml` for `jm-view-server` (`jms`)
+  - Target name or list of targets from `jms` (`meta_jm.yml`), `comicinfo` (`ComicInfo.xml` for Komga/Kavita/Mihon), and `calibre` (`metadata.opf` for Calibre, built-in with no extra dependency)
+  - Example: `metadata: [jms, comicinfo, calibre]`
+
+- **`cover`**: Save the album cover (`cover.jpg`) alongside downloads (default: `null`, disabled)
+  - `true`: Save the detail-page cover in the album root directory
+  - String size suffix such as `'_3x4'` (search-page size)
+  - Object `{ size, dir_rule }` to customize cover size or output path
+
+- **`progress`**: Enable terminal download progress bars (default: `null`, disabled; requires `rich`)
+  - `true`: Enable with default progress and log settings
+  - Object `{ log_file, log_dir, enable_log_file, terminal_log_lines }` to customize log behavior
+  - JMComic AI automatically suppresses terminal progress in MCP, CLI `--json`, and background tasks to keep structured output and task logs isolated, while preserving this setting on disk so the same `option.yml` can be shared with the interactive `jmcomic` CLI.
 
 ### Example
 
@@ -76,9 +98,13 @@ download:
   image:
     decode: true
     suffix: .jpg
+    allowed_suffix: null
   threading:
     image: 20
     photo: 16
+  metadata: true
+  cover: true
+  progress: null
 ```
 
 ---
@@ -219,6 +245,7 @@ Monitor hardware usage.
 ```
 
 #### `download_progress` (after_init, interactive terminal only)
+Prefer shorthand `download.progress` for standard usage (this plugin overrides `download.progress` when both are configured).
 Show the upstream Rich album/chapter progress UI and write complete logs to a file.
 ```yaml
 - plugin: download_progress
@@ -232,8 +259,9 @@ Show the upstream Rich album/chapter progress UI and write complete logs to a fi
 `log_dir` applies only to relative `log_file` paths. Set `enable_log_file: false` to disable the
 plugin file while keeping terminal progress. JMComic AI task logs are configured independently.
 
-Use this only for direct interactive-terminal workflows. Do not enable it for `jmai` MCP/stdio
-downloads, which already report progress through MCP Context and return an isolated task log.
+Use this only for direct interactive-terminal workflows. JMComic AI automatically suppresses
+terminal progress during `jmai` MCP, CLI `--json`, and background tasks without modifying `option.yml`
+on disk; MCP clients already receive progress via MCP Context and an isolated task log.
 
 #### `login` (after_init, legacy / force re-login)
 Force an immediate login and write cookies back to `option.auth`. Prefer top-level `auth` (`username` / `password`) for lazy on-demand login in `v2.1`. When `auth` is already configured, `username` and `password` in `kwargs` may be omitted.
@@ -244,19 +272,33 @@ Force an immediate login and write cookies back to `option.auth`. Prefer top-lev
     password: ${JM_PASSWORD}
 ```
 
-#### `download_cover` (before_album)
-Download album covers.
+#### `download_cover` (before_album or after_album)
+Prefer shorthand `download.cover` for standard usage (this plugin overrides `download.cover` when both are configured).
+Download album covers. Omit `dir_rule` to save `cover.jpg` in the album root directory automatically.
 ```yaml
 - plugin: download_cover
   kwargs:
     size: '_3x4'  # Optional, for search page size
-    dir_rule:
+    dir_rule:     # Optional; defaults to <album_root>/cover.jpg
       base_dir: D:/covers/
-      rule: '{Atitle}/{Aid}_cover.jpg'
+      rule: 'Bd/{Atitle}/{Aid}_cover.jpg'
+```
+
+#### `metadata` (after_photo or after_album)
+Prefer shorthand `download.metadata` for standard usage (this plugin overrides `download.metadata` when both are configured).
+Use this plugin when switching `jms_format` to `json` or customizing Calibre OPF options.
+```yaml
+- plugin: metadata
+  kwargs:
+    targets: [jms, comicinfo]  # Optional: jms / comicinfo / calibre (default: jms)
+    jms_format: yaml           # yaml (meta_jm.yml, default) or json (meta_jm.json)
+    calibre_include_cover: false
+    calibre_fields:
+      language: zh
 ```
 
 #### `zip` (after_album or after_photo)
-Compress downloaded files. Archive granularity is inferred automatically from the lifecycle stage (`after_album` packs the whole album; `after_photo` packs each chapter); explicit `level` in `option.yml` is deprecated.
+Compress downloaded files (automatically includes and cleans up generated metadata files when applicable). Archive granularity is inferred automatically from the lifecycle stage (`after_album` packs the whole album; `after_photo` packs each chapter); explicit `level` in `option.yml` is deprecated.
 ```yaml
 - plugin: zip
   kwargs:
@@ -267,7 +309,8 @@ Compress downloaded files. Archive granularity is inferred automatically from th
 ```
 
 #### `calibre_metadata` (after_album)
-Generate a Calibre `metadata.opf` sidecar file (and optional `cover.jpg`) for the downloaded album (requires optional `jmcomic-calibre` package).
+Prefer shorthand `download.metadata: [calibre]` for standard usage; use this plugin for custom `dir_rule`, `include_cover`, or Dublin Core `fields`.
+Generate a Calibre `metadata.opf` sidecar file (and optional `cover.jpg`) for the downloaded album. OPF generation works out of the box with a built-in zero-dependency implementation (delegates to `jmcomic-calibre` automatically when installed).
 ```yaml
 - plugin: calibre_metadata
   kwargs:
@@ -286,6 +329,11 @@ Merge images into PDF. Requires `img2pdf`; encryption additionally requires `pik
 the same single-segment DSL as `dir_rule`; a full `dir_rule` includes the filename and extension
 and takes precedence over separate directory and filename settings.
 
+By default (`write_metadata: true`), `img2pdf` writes title, author, description, and tags into
+PDF document properties; set `write_metadata: false` to disable. Cleanup (`delete_original_file: true`)
+automatically handles metadata files generated during the download; when all images are filtered out by
+`download.image.allowed_suffix`, PDF and long-image exports do not scan or delete historical files.
+
 For ZIP/PDF encryption, provide `password` or `type: random` (random takes precedence).
 An empty mapping or a missing/null fixed password is invalid. ZIP encryption requires
 `pyzipper`, or `py7zr` with `impl: 7z`. Missing dependencies and invalid settings raise errors.
@@ -295,6 +343,7 @@ Random PDF passwords are recorded in the task log; retain it to open the output.
   kwargs:
     pdf_dir: D:/pdf/
     filename_rule: Pid  # Use Axxx for after_album
+    write_metadata: true
     encrypt:
       password: "123456"
 ```
@@ -326,7 +375,7 @@ plugins:
       kwargs:
         dir_rule:
           base_dir: D:/covers/
-          rule: '{Atitle}/{Aid}_cover.jpg'
+          rule: 'Bd/{Atitle}/{Aid}_cover.jpg'
 
   after_photo:
     - plugin: zip
@@ -391,6 +440,8 @@ download:
   threading:
     image: 20
     photo: 16
+  metadata: true
+  cover: true
 
 client:
   impl: html

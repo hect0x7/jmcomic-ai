@@ -203,7 +203,7 @@ def install_skills(
             None, help="Custom parent directory to install the jmcomic skill into"
         ),
         platform: str | None = typer.Option(
-            None, "--platform", "-p", help="Target platform: claude, codex, gemini, or all"
+            None, "--platform", "-p", help="Target platform: claude, codex, gemini, or all (defaults to all with -y/--yes)"
         ),
         force: bool = typer.Option(False, "--force", "-f", help="Force overwrite existing files"),
         yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
@@ -219,7 +219,7 @@ def install_skills(
         target_dirs = {"custom": target_dir.resolve()}
         typer.echo(f"[*] Target parent directory: {target_dirs['custom']}")
     else:
-        selected_platform = platform or ("claude" if yes else _prompt_skill_platform("install"))
+        selected_platform = platform or ("all" if yes else _prompt_skill_platform("install"))
         try:
             target_dirs = manager.get_platform_target_dirs(selected_platform)
         except ValueError as error:
@@ -277,7 +277,7 @@ def uninstall_skills(
             None, help="Custom parent directory to uninstall the jmcomic skill from"
         ),
         platform: str | None = typer.Option(
-            None, "--platform", "-p", help="Target platform: claude, codex, gemini, or all"
+            None, "--platform", "-p", help="Target platform: claude, codex, gemini, or all (defaults to all with -y/--yes)"
         ),
         yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ):
@@ -292,7 +292,7 @@ def uninstall_skills(
         target_dirs = {"custom": target_dir.resolve()}
         typer.echo(f"[*] Uninstalling from: {target_dirs['custom']}")
     else:
-        selected_platform = platform or ("claude" if yes else _prompt_skill_platform("uninstall"))
+        selected_platform = platform or ("all" if yes else _prompt_skill_platform("uninstall"))
         try:
             target_dirs = manager.get_platform_target_dirs(selected_platform)
         except ValueError as error:

@@ -302,5 +302,128 @@ class TestDoctorDomainFiltering(unittest.TestCase):
         self.assertIn("Domain discovery failed: publish page unavailable", output)
 
 
+class TestDoctorUpdateCheck(unittest.TestCase):
+    def test_parse_version_numeric_and_prerelease_ordering(self):
+        # Numeric comparison must beat lexicographical order ("0.1.14" > "0.1.9").
+        self.assertGreater(doctor.parse_version("0.1.14"), doctor.parse_version("0.1.9"))
+        self.assertGreater(doctor.parse_version("2.7.17"), doctor.parse_version("2.7.9"))
+        self.assertEqual(doctor.parse_version("2.7"), doctor.parse_version("2.7.0"))
+
+        ordered = [
+            "0.1.14.dev0",
+            "0.1.14a1",
+            "0.1.14b1",
+            "0.1.14rc1",
+            "0.1.14",
+            "0.1.14.post1",
+            "0.1.15",
+        ]
+        parsed = [doctor.parse_version(v) for v in ordered]
+        self.assertTrue(all(item is not None for item in parsed))
+        self.assertEqual(parsed, sorted(parsed))
+        self.assertIsNone(doctor.parse_version("not-a-version"))
+
+    def test_check_dependencies_prints_both_versions(self):
+        import io
+        from contextlib import redirect_stdout
+
+        import jmcomic
+
+        import jmcomic_ai
+
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertTrue(doctor.check_dependencies())
+        output = stdout.getvalue()
+        self.assertIn(f"jmcomic version: {jmcomic.__version__}", output)
+        self.assertIn(f"jmcomic_ai version: {jmcomic_ai.__version__}", output)
+
+    def test_check_updates_up_to_date(self):
+        import io
+        from contextlib import redirect_stdout
+
+        import jmcomic
+
+        import jmcomic_ai
+
+        latest_map = {
+            "jmcomic-ai": jmcomic_ai.__version__,
+            "jmcomic": jmcomic.__version__,
+        }
+        stdout = io.StringIO()
+        with (
+            patch.object(doctor, "fetch_pypi_latest_version", side_effect=lambda pkg, timeout=3.0: latest_map[pkg]),
+            redirect_stdout(stdout),
+        ):
+            doctor.check_updates()
+        output = stdout.getvalue()
+        self.assertIn("is up to date", output)
+        self.assertNotIn("jmai update", output)
+        self.assertNotIn("jmai skills install", output)
+
+    def test_check_updates_outdated_jmai_shows_update_and_skills_install_hints(self):
+        import io
+        from contextlib import redirect_stdout
+
+        import jmcomic
+
+        import jmcomic_ai
+
+        latest_map = {"jmcomic-ai": "0.1.14", "jmcomic": "2.7.17"}
+        stdout = io.StringIO()
+        with (
+            patch.object(jmcomic_ai, "__version__", "0.1.9"),
+            patch.object(jmcomic, "__version__", "2.7.17"),
+            patch.object(doctor, "fetch_pypi_latest_version", side_effect=lambda pkg, timeout=3.0: latest_map[pkg]),
+            redirect_stdout(stdout),
+        ):
+            doctor.check_updates()
+        output = stdout.getvalue()
+        self.assertIn("jmcomic-ai: 0.1.9 -> 0.1.14 available", output)
+        self.assertIn("jmai update --dry-run", output)
+        self.assertIn("jmai update", output)
+        self.assertIn("jmai skills install", output)
+
+    def test_check_updates_only_jmcomic_outdated_shows_jmcomic_hint(self):
+        import io
+        from contextlib import redirect_stdout
+
+        import jmcomic
+
+        import jmcomic_ai
+
+        latest_map = {"jmcomic-ai": "0.1.14", "jmcomic": "2.7.17"}
+        stdout = io.StringIO()
+        with (
+            patch.object(jmcomic_ai, "__version__", "0.1.14"),
+            patch.object(jmcomic, "__version__", "2.7.9"),
+            patch.object(doctor, "fetch_pypi_latest_version", side_effect=lambda pkg, timeout=3.0: latest_map[pkg]),
+            redirect_stdout(stdout),
+        ):
+            doctor.check_updates()
+        output = stdout.getvalue()
+        self.assertIn("jmcomic: 2.7.9 -> 2.7.17 available", output)
+        self.assertIn("upgrade jmcomic", output)
+        self.assertNotIn("jmai skills install", output)
+
+    def test_check_updates_network_timeout_is_non_blocking_for_main_exit_code(self):
+        import io
+        from contextlib import redirect_stdout
+        from urllib.error import URLError
+
+        stdout = io.StringIO()
+        with (
+            patch.object(doctor, "check_dependencies", return_value=True),
+            patch.object(doctor, "check_config"),
+            patch.object(doctor, "check_network", return_value=True),
+            patch.object(doctor, "urlopen", side_effect=URLError("timed out")),
+            redirect_stdout(stdout),
+        ):
+            # Must complete normally without raising SystemExit(1) when PyPI is unreachable.
+            doctor.main()
+        output = stdout.getvalue()
+        self.assertIn("skipped update check", output)
+
+
 if __name__ == "__main__":
     unittest.main()

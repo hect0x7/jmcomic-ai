@@ -103,11 +103,33 @@ dir_rule:
   # Save as: BaseDir / Author / (JM123-1)-ChapterName
   rule: Bd / Aauthor / (JM{Aid}-{Pindex})-{Pname}
   normalize_zh: zh-cn  # Convert to simplified Chinese
+  replace:
+    kyockcho: きょくちょ
 
 download:
   threading:
     image: 20
     photo: 16
+```
+
+## Metadata, Cover & Suffix Filter
+
+```yaml
+version: "2.1"
+
+dir_rule:
+  base_dir: ${JM_DOWNLOAD_DIR}/
+  rule: Bd / Atitle / Ptitle
+
+download:
+  # Generate meta_jm.yml (for jm-view-server), ComicInfo.xml, and metadata.opf
+  metadata: [jms, comicinfo, calibre]
+  # Save cover.jpg in the album root directory (or '_3x4' / {size, dir_rule})
+  cover: true
+  image:
+    decode: true
+    # Optional: download only specific original suffixes (e.g., ['.gif'])
+    allowed_suffix: null
 ```
 
 ## Configuration with Plugins
@@ -139,10 +161,16 @@ plugins:
       kwargs:
         dir_rule:
           base_dir: D:/covers/
-          rule: '{Atitle}/{Aid}_cover.jpg'
+          rule: 'Bd/{Atitle}/{Aid}_cover.jpg'
 
-  # Compress each chapter after chapter download
+  # Advanced metadata customization (prefer download.metadata for standard usage)
   after_photo:
+    - plugin: metadata
+      kwargs:
+        targets: [jms, comicinfo]
+        jms_format: json
+
+    # Compress each chapter after chapter download
     - plugin: zip
       kwargs:
         suffix: zip
@@ -150,7 +178,7 @@ plugins:
         encrypt:
           type: random
 
-  # Generate Calibre sidecar metadata & send email after album download
+  # Custom Calibre OPF path & send email after album download (built-in OPF, no jmcomic-calibre needed)
   after_album:
     - plugin: calibre_metadata
       kwargs:
@@ -185,6 +213,7 @@ plugins:
       kwargs:
         pdf_dir: D:/pdf/
         filename_rule: Pid
+        write_metadata: true  # Default true; set false to omit PDF document metadata
         encrypt:
           password: "123456"
 
@@ -194,6 +223,7 @@ plugins:
   #     kwargs:
   #       pdf_dir: D:/pdf/
   #       filename_rule: Aname
+  #       write_metadata: true
   #       encrypt:
   #         password: "123456"
 ```
@@ -278,6 +308,8 @@ dir_rule:
   base_dir: ${JM_DOWNLOAD_DIR}/
   rule: Bd / Aauthor / (JM{Aid}-{Pindex})-{Pname}
   normalize_zh: zh-cn
+  replace:
+    kyockcho: きょくちょ
 
 # Download settings
 download:
@@ -288,6 +320,8 @@ download:
   threading:
     image: 20
     photo: 16
+  metadata: [jms, comicinfo]
+  cover: true
 
 # Client configuration
 client:
@@ -321,14 +355,6 @@ plugins:
     - plugin: find_update
       kwargs:
         145504: 290266
-
-  before_album:
-    # Download covers
-    - plugin: download_cover
-      kwargs:
-        dir_rule:
-          base_dir: ${JM_DOWNLOAD_DIR}/covers/
-          rule: '{Atitle}/{Aid}_cover.jpg'
 
   before_photo:
     # Skip announcement chapters

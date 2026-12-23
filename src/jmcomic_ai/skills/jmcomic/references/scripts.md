@@ -61,15 +61,23 @@ python scripts/doctor.py
 
 **What it checks**:
 - ✅ Python version compatibility
-- ✅ Required dependencies (jmcomic, jmcomic_ai)
+- ✅ Required dependencies and installed versions (`jmcomic_ai`, `jmcomic`)
+- ✅ Non-blocking PyPI update check for `jmcomic-ai` and `jmcomic` (timeouts or offline errors print a notice and skip without affecting the exit code)
 - ✅ Configuration file status
 - ✅ Network connectivity (discovers and tests available JMComic domains)
+
+If `jmcomic-ai` is behind PyPI, preview with `jmai update --dry-run`, upgrade with `jmai update`,
+confirm the new version is active via `jmai --version` (on Windows, `jmai update` completes in the
+background after exit), and then sync installed local Skill copies non-interactively with
+`jmai skills install --force -y` (defaults to Claude, Codex, and Gemini CLI; or specify
+`--platform <claude|codex|gemini>` or `<parent_dir>`). If only `jmcomic` is behind, update
+`jmcomic` in the same environment (or via `jmai update`).
 
 ## 🌐 `check_domains.py` - Domain Health Diagnostic & Benchmark
 
 Test latency, HTTP status, redirect chains (301/302), and Cloudflare WAF challenges (403) across all candidate JMComic domains:
 
-Built-in API fallbacks for jmcomic 2.7.16 are `www.cdnutc.club`, `www.cdnutc.cc`,
+Built-in API fallbacks for jmcomic 2.7.17 are `www.cdnutc.club`, `www.cdnutc.cc`,
 `www.cdngwc.net`, `www.cdngwc.club` and `www.cdnutc.me`.
 
 HTML candidates keep any path published by JMComic (for example `jm-88.cc/ZNPJam`); API candidates must return the expected `/setting` response envelope before they are recommended.
@@ -166,8 +174,8 @@ python scripts/validate_config.py option.yml --convert-to-json --output config.j
 ```
 
 **Features**:
-- ✅ Validate option.yml syntax and structure
-- ✅ Display configuration summary (client, async implementation, download, directory, proxy, and redacted `auth` settings)
+- ✅ Validate option.yml syntax and structure (safely suppresses `download.progress` terminal output during validation)
+- ✅ Display configuration summary (client, async implementation, download, directory, proxy, redacted `auth`, plus active `metadata` / `cover` / `progress` / `allowed_suffix` / `replace` settings)
 - ✅ Convert between YAML and JSON formats
 
 ## 🔍 `search_export.py` - Search and Export
@@ -368,7 +376,7 @@ python scripts/login.py -u YOUR_USERNAME -p YOUR_PASSWORD --json
 The login JSON reports `has_avs_cookie` and, on API login, `has_jwt_token`. The validator reports
 JWT presence only. For expired sessions, sign in again or replace the saved cookie.
 
-The script delegates HTML login validation to `jmcomic>=2.7.16`, which rejects the HTTP 200 error response returned for an invalid password. A failed implementation or failed save update exits non-zero.
+The script delegates HTML login validation to `jmcomic>=2.7.17`, which rejects the HTTP 200 error response returned for an invalid password. A failed implementation or failed save update exits non-zero.
 
 Saving with `--save` writes `AVS` to `auth.cookies.AVS` (plus `auth.username` when known) alongside `client.postman.meta_data.cookies.AVS` for backward compatibility, ensuring subsequent CLI scripts (`favorite_albums.py`, `daily_checkin.py`, etc.) run with an authenticated session. `--save-auth env` is recommended when keeping secrets in environment variables rather than `option.yml`.
 
@@ -510,12 +518,12 @@ python scripts/ranking_tracker.py --period day --output ranking.json --add-times
 - ✅ Track all periods at once with `--all`
 - ✅ Useful for trend analysis and discovering popular content
 
-## 🛠️ `post_process.py` - Post-Processing (Zip, PDF, LongImg)
+## 🛠️ `post_process.py` - Post-Processing (Zip, PDF, LongImg, Metadata)
 
-Transform downloaded images into ZIP, PDF, or Long Images:
+Transform downloaded images into ZIP, PDF, or Long Images, or backfill chapter metadata:
 
 ```bash
-# Convert album to PDF
+# Convert album to PDF (embeds PDF document metadata by default)
 python scripts/post_process.py --id 123456 --type img2pdf
 
 # Pack album into encrypted ZIP and delete original images
@@ -526,12 +534,16 @@ python scripts/post_process.py --id 123456 --type long_img --outdir ./long_image
 
 # Use native dir_rule DSL (recommended for precise output paths)
 python scripts/post_process.py --id 123456 --type zip --dir-rule "Bd/{Atitle}/{Pindex}.zip" --base-dir "D:/Comics/Exports"
+
+# Backfill chapter metadata for an already-downloaded album
+python scripts/post_process.py --id 123456 --type metadata --targets jms,comicinfo
 ```
 
 **Features**:
-- ✅ Supports ZIP, PDF, and Long Image formats
-- ✅ Option to encrypt output (Zip/PDF)
-- ✅ Automatic cleanup of original files
+- ✅ Supports ZIP, PDF, Long Image, and Metadata (`--type metadata --targets jms,comicinfo,calibre`)
+- ✅ Option to encrypt output (Zip/PDF); PDF embeds document metadata by default
+- ✅ Automatic cleanup of original files (including generated metadata files when applicable)
 - ✅ `--outdir` writes into the given directory using a type-aware filename rule (`Bd/[JM{Pid}]{Ptitle}.{ext}` for chapters or `Bd/[JM{Aid}]{Atitle}.{ext}` for albums) instead of resolving to the directory itself
+- ✅ `metadata` mode writes directly into each chapter directory and rejects inapplicable flags (`--outdir`, `--dir-rule`, `--base-dir`, `--delete`, `--password`)
 - ✅ Custom output directories
 - ✅ Missing optional dependencies (img2pdf / Pillow) are pre-checked and auto-installed; `--no-install-deps` opts out

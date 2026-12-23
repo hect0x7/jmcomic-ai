@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 
 def install() -> None:
-    from jmcomic import JTC, JmAlbumDetail, JmOption, JmPhotoDetail
+    from jmcomic import JTC, BaseDownloader, JmAlbumDetail, JmOption, JmPhotoDetail
     from PIL import Image
 
     if os.name == "nt" and os.getenv("JM_TASK_LOG_DIR"):
@@ -44,16 +44,13 @@ def install() -> None:
         directory.mkdir(parents=True, exist_ok=True)
         image = directory / "1.jpg"
         Image.new("RGB", (4, 4), "red").save(image)
-        manifest = SimpleNamespace(image_filepath_list=[str(image)], export_filepath_dict={})
-
-        def record(detail, path):
-            manifest.export_filepath_dict.setdefault(Path(path).suffix[1:], []).append(path)
-
-        downloader = SimpleNamespace(
-            download_success_dict={album: {photo: [(str(image), SimpleNamespace(save_path=str(image), index=1))]}},
-            record_export_filepath=record,
-        )
         kind = JTC.get_context_value("download_type")
+        detail = photo if kind == "photo" else album
+        downloader = BaseDownloader(option)
+        downloader.begin_manifest(detail)
+        downloader.download_success_dict[album] = {
+            photo: [(str(image), SimpleNamespace(save_path=str(image), index=1))]
+        }
         for feature in kwargs.get("extra") or []:
             feature.invoke(
                 option,
@@ -61,7 +58,7 @@ def install() -> None:
                 downloader=downloader,
                 **({"photo": photo} if kind == "photo" else {"album": album}),
             )
-        detail = photo if kind == "photo" else album
+        manifest = downloader.finish_manifest(detail)
         detail.save_path = str(directory)
         with (root / "activity.log").open("a", encoding="utf-8") as stream:
             stream.write(f"finish:{jm_id}\n")

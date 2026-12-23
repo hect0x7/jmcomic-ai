@@ -22,6 +22,7 @@ except ImportError:
 from jmcomic import (
     AbstractJmClient,
     AuthExpiredException,
+    BaseDownloader,
     DownloadCancelledException,
     JmAlbumComment,
     JmAlbumCommentPage,
@@ -38,7 +39,7 @@ from jmcomic import (
     JmPageContent,
     JmSearchPage,
     PackerUtil,
-    create_option_by_file,
+    find_metadata_files,
     get_jm_task_context,
     jm_logger,
     jm_task_context,
@@ -412,6 +413,40 @@ def resolve_option_path(cli_path: str | None = None, logger: logging.Logger | No
     return DEFAULT_OPTION_PATH
 
 
+def _construct_option_safely(
+    option_dict: dict[str, Any],
+    *,
+    option_cls: type[JmOption] | None = None,
+) -> JmOption:
+    """Construct JmOption without pretty-log stdout takeover or download_progress side effects."""
+    sanitized = copy.deepcopy(option_dict)
+    raw_log = sanitized.get("log")
+    prev_log_flag = JmModuleConfig.FLAG_ENABLE_JM_LOG
+    target_cls = option_cls or JmModuleConfig.option_class()
+    try:
+        if raw_log == "pretty":
+            sanitized["log"] = True
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = True
+        elif raw_log is True:
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = True
+        elif raw_log is False:
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = False
+        with jm_task_context(cli_json_mode=True):
+            return target_cls.construct(sanitized)
+    except BaseException:
+        JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_log_flag
+        raise
+
+
+def _load_option_file_safely(filepath: str) -> JmOption:
+    """Load option file without invoking enable_pretty_log() or download_progress."""
+    raw_option, _ = PackerUtil.unpack(filepath)
+    if not isinstance(raw_option, dict):
+        raise ValueError("Option file must contain a mapping")
+    raw_option.setdefault("filepath", filepath)
+    return _construct_option_safely(raw_option)
+
+
 class JmcomicService:
     def __init__(
         self,
@@ -444,14 +479,15 @@ class JmcomicService:
             self.logger.warning(f"Option file NOT found. Generating default at: {self.option_path}")
             # Generate default if not exists
             self.option_path.parent.mkdir(parents=True, exist_ok=True)
-            default_option: JmOption = JmModuleConfig.option_class().default()
+            with jm_task_context(cli_json_mode=True):
+                default_option: JmOption = JmModuleConfig.option_class().default()
             default_option.to_file(str(self.option_path))
             self._enforce_file_only_logging()
             self.logger.info("Default option generated and loaded.")
             return default_option
 
         try:
-            option: JmOption = create_option_by_file(str(self.option_path))
+            option: JmOption = _load_option_file_safely(str(self.option_path))
         except DownloadCancelledException:
             self._enforce_file_only_logging()
             raise
@@ -598,8 +634,8 @@ class JmcomicService:
             # 2. 合并配置
             merged_option = JmOption.merge_default_dict(copy.deepcopy(option_updates), current_option)
 
-            # 3. 验证配置（使用副本避免 construct 提前将 ${ENV} 展开为明文或置空）
-            new_option = JmOption.construct(copy.deepcopy(merged_option))
+            # 3. 验证配置（使用副本避免 construct 提前将 ${ENV} 展开为明文或置空，并屏蔽 pretty/progress 副作用）
+            new_option = _construct_option_safely(merged_option, option_cls=JmOption)
 
             # 4. 保存到文件（不写入运行时临时 user_id 和 jwt_token，保留原始 auth 占位符与显式 cookies）
             to_save = new_option.deconstruct()
@@ -1720,17 +1756,24 @@ class JmcomicService:
 
     def post_process(self, album_id: str, process_type: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """
-        对已下载的本子进行后处理（生成 Zip、PDF 或长图）。
+        对已下载的本子进行后处理（生成 Zip、PDF、长图或补写漫画元数据）。
 
         参数:
             album_id: 要处理的本子 ID。
-            process_type: 后处理类型，可选值为 "zip", "img2pdf", "long_img"。
-            params: 后处理参数字典。支持：
-                - `dir_rule`: 输出路径规则。格式: `{"rule": "Bd/{Atitle}.zip", "base_dir": "D:/Comics"}`。
-                - `delete_original_file`: 布尔值，处理完成后是否删除原始文件。
-                - `level`: album（默认整本）或 photo（每章单独导出）。
-                - `filename_rule`: 同目录 DSL 的单段规则；默认使用 [JM车号]标题。
-                - `encrypt`: ZIP/PDF 加密参数，可用 password 或 type: random。
+            process_type: 后处理类型，可选值为 "zip", "img2pdf", "long_img", "metadata"。
+            params: 后处理参数字典。
+                - 通用：`level`（`album` 默认整本，或 `photo` 每章单独执行）。
+                - `zip` / `img2pdf` / `long_img` 支持：
+                    - `dir_rule`: 输出路径规则。格式: `{"rule": "Bd/{Atitle}.zip", "base_dir": "D:/Comics"}`。
+                    - `delete_original_file`: 布尔值，处理完成后是否删除原始文件。
+                    - `filename_rule`: 同目录 DSL 的单段规则；默认使用 [JM车号]标题。
+                    - `encrypt`: ZIP/PDF 加密参数，可用 password 或 type: random。
+                    - `write_metadata`: 布尔值（仅 `img2pdf`，默认 True），将书名/作者/简介/标签写入 PDF 文档属性。
+                - `metadata` 仅支持：
+                    - `targets`: 元数据目标（默认 `"jms"`，可选 `"jms"` / `"comicinfo"` / `"calibre"` 或其列表）。
+                    - `jms_format`: `"yaml"`（默认，输出 `meta_jm.yml`）或 `"json"`（输出 `meta_jm.json`）。
+                    - `calibre_include_cover`: 布尔值，生成 `metadata.opf` 时是否顺带下载并关联封面。
+                    - `calibre_fields`: 附加 Dublin Core 字段字典（如 `{"language": "zh"}`）。
 
         返回:
             包含以下内容的字典：
@@ -1742,29 +1785,75 @@ class JmcomicService:
                 - is_directory: 输出是否为目录
                 - message: 成功或错误消息
         """
-        from jmcomic import JmAlbumDetail, JmModuleConfig
-
         self.logger.info(f"Starting post-process '{process_type}' for album {album_id}")
 
         try:
-            # 1. Get album metadata
-            album: JmAlbumDetail = self.get_client().get_album_detail(album_id)
+            # 1. Validate process_type and parameters before any network request
+            supported_types = ("zip", "img2pdf", "long_img", "metadata")
+            if process_type not in supported_types:
+                return {
+                    "status": "error",
+                    "album_id": album_id,
+                    "process_type": process_type,
+                    "output_path": "",
+                    "output_paths": [],
+                    "is_directory": False,
+                    "message": f"Unsupported process_type '{process_type}'. Supported types: {', '.join(supported_types)}.",
+                }
 
-            # 2. Build mock downloader for plugin state
-            class MockDownloader:
-                def __init__(self):
-                    self.download_success_dict = {}
-                    self.export_filepaths = []
+            actual_params = params.copy() if params else {}
+            level = actual_params.pop("level", "album")
+            if level not in {"album", "photo"}:
+                raise ValueError("level must be album or photo")
 
-                def record_export_filepath(self, detail, filepath):
-                    del detail
-                    resolved_path = str(Path(filepath).resolve())
-                    if resolved_path not in self.export_filepaths:
-                        self.export_filepaths.append(resolved_path)
+            if process_type == "metadata":
+                allowed_metadata_params = {"targets", "jms_format", "calibre_include_cover", "calibre_fields"}
+                unsupported = sorted(set(actual_params) - allowed_metadata_params)
+                if unsupported:
+                    raise ValueError(
+                        f"Unsupported parameters for metadata post-process: {', '.join(unsupported)}"
+                    )
+            else:
+                dir_rule = actual_params.get("dir_rule")
+                if isinstance(dir_rule, dict) and "base_dir" in dir_rule:
+                    actual_params["dir_rule"] = {
+                        **dir_rule,
+                        "base_dir": str(Path(dir_rule["base_dir"]).expanduser()),
+                    }
 
-            mock_downloader = MockDownloader()
-            photo_dict = {}
+                for path_param in ("zip_dir", "pdf_dir", "img_dir"):
+                    if path_param in actual_params and actual_params[path_param] is not None:
+                        actual_params[path_param] = str(Path(actual_params[path_param]).expanduser())
+
+            pclass = JmModuleConfig.REGISTRY_PLUGIN.get(process_type)
+            if pclass is None:
+                return {
+                    "status": "error",
+                    "album_id": album_id,
+                    "process_type": process_type,
+                    "output_path": "",
+                    "output_paths": [],
+                    "is_directory": False,
+                    "message": f"Plugin '{process_type}' not found.",
+                }
+
+            # 2. Get album metadata
+            client = self.get_client()
+            album: JmAlbumDetail = client.get_album_detail(album_id)
+
+            # 3. Build a real BaseDownloader (zero I/O) matching the upstream plugin contract
+            downloader = BaseDownloader(self.option)
+            downloader.client = client  # type: ignore[assignment]
+            downloader.begin_manifest(album)
+            photo_dict: dict[Any, list[tuple[str, SimpleNamespace]]] = {}
             total_images = 0
+
+            # Natural page order also handles unpadded names such as 1, 2, 10.
+            def page_key(path: Path) -> list[tuple[int, int | str]]:
+                return [
+                    (0, int(part)) if part.isdigit() else (1, part.lower())
+                    for part in re.split(r"(\d+)", path.name)
+                ]
 
             for photo in album:
                 photo_dir = Path(self.option.decide_image_save_dir(photo))
@@ -1772,27 +1861,27 @@ class JmcomicService:
                     continue
 
                 images: list[tuple[str, SimpleNamespace]] = []
-
-                # Natural page order also handles unpadded names such as 1, 2, 10.
-                def page_key(path: Path) -> list[tuple[int, int | str]]:
-                    return [
-                        (0, int(part)) if part.isdigit() else (1, part.lower())
-                        for part in re.split(r"(\d+)", path.name)
-                    ]
-
                 for file in sorted(photo_dir.iterdir(), key=page_key):
                     if (
                         file.is_file()
                         and file.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif")
                         and not file.name.startswith(".")
+                        and file.name.lower() != "cover.jpg"
                     ):
                         # Export plugins consume the current image path and page index.
                         image = SimpleNamespace(save_path=str(file), index=len(images) + 1)
                         images.append((str(file), image))
 
                 if images:
+                    # get_album_detail() leaves photo.page_arr as None; backfill from local images
+                    # so MetadataPlugin writes accurate page_count instead of 0.
+                    if photo.page_arr is None:
+                        photo.page_arr = [Path(img_path).name for img_path, _ in images]
                     photo_dict[photo] = images
                     total_images += len(images)
+                    if process_type in {"zip", "img2pdf", "long_img"}:
+                        for meta_path in find_metadata_files(str(photo_dir)):
+                            downloader.record_metadata_filepath(photo, meta_path)
 
             if not photo_dict:
                 expected_path = self.option.dir_rule.decide_album_root_dir(album)
@@ -1807,41 +1896,12 @@ class JmcomicService:
                     "message": f"Error: No downloaded images found for album {album_id}.",
                 }
 
-            mock_downloader.download_success_dict[album] = photo_dict
+            downloader.download_success_dict[album] = photo_dict  # type: ignore[assignment]
             self.logger.info(f"Found {len(photo_dict)} chapters and {total_images} images.")
 
-            # 3. Setup Plugin and Parameters
-            pclass = JmModuleConfig.REGISTRY_PLUGIN.get(process_type)
-            if pclass is None:
-                return {
-                    "status": "error",
-                    "album_id": album_id,
-                    "process_type": process_type,
-                    "output_path": "",
-                    "output_paths": [],
-                    "is_directory": False,
-                    "message": f"Plugin '{process_type}' not found.",
-                }
+            actual_params["downloader"] = downloader
 
-            actual_params = params.copy() if params else {}
-
-            dir_rule = actual_params.get("dir_rule")
-            if isinstance(dir_rule, dict) and "base_dir" in dir_rule:
-                actual_params["dir_rule"] = {
-                    **dir_rule,
-                    "base_dir": str(Path(dir_rule["base_dir"]).expanduser()),
-                }
-
-            for path_param in ("zip_dir", "pdf_dir", "img_dir"):
-                if path_param in actual_params and actual_params[path_param] is not None:
-                    actual_params[path_param] = str(Path(actual_params[path_param]).expanduser())
-
-            level = actual_params.pop("level", "album")
-            if level not in {"album", "photo"}:
-                raise ValueError("level must be album or photo")
-            actual_params["downloader"] = mock_downloader
-
-            # Invoke chapter exports with chapter context for all three plugins.
+            # Invoke chapter exports with chapter context for all plugins.
             plugin = pclass.build(self.option)
             if level == "photo":
                 for photo in photo_dict:
@@ -1849,8 +1909,19 @@ class JmcomicService:
             else:
                 plugin.invoke(album=album, **actual_params)
 
-            # 4. Return the files actually registered by jmcomic 2.7.4 plugins.
-            output_paths = mock_downloader.export_filepaths
+            # 4. Return the files actually registered by jmcomic plugins.
+            output_paths: list[str] = []
+            if process_type == "metadata":
+                raw_paths = downloader.get_metadata_filepaths(album=album)
+            else:
+                manifest = downloader.manifest_dict[album]
+                raw_paths = [path for paths in manifest.export_filepath_dict.values() for path in paths]
+
+            for path in raw_paths:
+                resolved_path = str(Path(path).resolve())
+                if resolved_path not in output_paths:
+                    output_paths.append(resolved_path)
+
             if not output_paths:
                 raise RuntimeError(f"Plugin '{process_type}' did not register any output files")
 

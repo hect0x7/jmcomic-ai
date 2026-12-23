@@ -7,14 +7,91 @@ Usage:
     python scripts/doctor.py
 """
 
+import json
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 try:
     from ._script_utils import import_error_message
 except ImportError:
     from _script_utils import import_error_message  # type: ignore[no-redef]
+
+
+PYPI_TIMEOUT_SECONDS = 3.0
+
+_PEP440_RE = re.compile(
+    r"^\s*v?"
+    r"(?:(?P<epoch>\d+)!)?"
+    r"(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre_l>a|alpha|b|beta|c|rc|pre|preview)[-_.]?(?P<pre_n>\d*))?"
+    r"(?:(?:-(?P<post_n1>\d+))|(?:[-_.]?(?:post|rev|r)[-_.]?(?P<post_n2>\d*)))?"
+    r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>\d*))?"
+    r"(?:\+.*)?\s*$",
+    re.IGNORECASE,
+)
+
+_PRE_ORDER = {
+    "a": 0,
+    "alpha": 0,
+    "b": 1,
+    "beta": 1,
+    "c": 2,
+    "rc": 2,
+    "pre": 2,
+    "preview": 2,
+}
+
+
+def parse_version(version_str: str) -> tuple[int, tuple[int, ...], int, int, int, int, int, int, int] | None:
+    """Parse a PEP 440 version string into a comparable numeric tuple, or None if invalid."""
+    match = _PEP440_RE.match(version_str)
+    if match is None:
+        return None
+
+    epoch = int(match.group("epoch") or 0)
+    release = tuple(int(part) for part in match.group("release").split("."))
+    while len(release) > 1 and release[-1] == 0:
+        release = release[:-1]
+
+    pre_l = match.group("pre_l")
+    post_n = match.group("post_n1") if match.group("post_n1") is not None else match.group("post_n2")
+    dev_l = match.group("dev_l")
+
+    has_post = post_n is not None
+    post_flag = 1 if has_post else 0
+    post_num = int(post_n or 0) if has_post else 0
+
+    has_dev = dev_l is not None
+    dev_flag = 0 if has_dev else 1
+    dev_num = int(match.group("dev_n") or 0) if has_dev else 0
+
+    if pre_l is None and not has_post and has_dev:
+        stage, pre_rank, pre_num = -1, 0, 0
+    elif pre_l is not None:
+        stage = 0
+        pre_rank = _PRE_ORDER[pre_l.lower()]
+        pre_num = int(match.group("pre_n") or 0)
+    else:
+        stage, pre_rank, pre_num = 1, 0, 0
+
+    return (epoch, release, stage, pre_rank, pre_num, post_flag, post_num, dev_flag, dev_num)
+
+
+def fetch_pypi_latest_version(package_name: str, timeout: float = PYPI_TIMEOUT_SECONDS) -> str:
+    """Fetch the latest version string for a package from PyPI JSON API."""
+    req = Request(
+        f"https://pypi.org/pypi/{package_name}/json",
+        headers={"Accept": "application/json", "User-Agent": "jmcomic-ai-doctor"},
+    )
+    with urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    version = payload["info"]["version"]
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError(f"Invalid version payload for {package_name}")
+    return version.strip()
 
 
 def is_telegram_link(value: str) -> bool:
@@ -39,14 +116,64 @@ def check_dependencies():
         success = False
 
     try:
+        import jmcomic_ai
         from jmcomic_ai.core import JmcomicService  # noqa: F401
 
-        print("✅ jmcomic_ai core is accessible.")
+        print(f"✅ jmcomic_ai version: {jmcomic_ai.__version__} (core is accessible)")
     except ImportError as exc:
         print(f"❌ {import_error_message(exc, 'jmcomic_ai', 'Please ensure the package is installed.')}")
         success = False
 
     return success
+
+
+def check_updates(timeout: float = PYPI_TIMEOUT_SECONDS) -> None:
+    """Non-blocking PyPI version check for jmcomic-ai and jmcomic. Never affects exit code."""
+    print("🔄 Checking for package updates (PyPI)...")
+
+    packages: list[tuple[str, str]] = []
+    try:
+        import jmcomic_ai
+
+        packages.append(("jmcomic-ai", jmcomic_ai.__version__))
+    except ImportError:
+        pass
+    try:
+        import jmcomic
+
+        packages.append(("jmcomic", jmcomic.__version__))
+    except ImportError:
+        pass
+
+    if not packages:
+        print("ℹ️ No installed jmcomic packages found to check.")
+        return
+
+    outdated: dict[str, tuple[str, str]] = {}
+    for pkg_name, local_ver in packages:
+        try:
+            latest_ver = fetch_pypi_latest_version(pkg_name, timeout=timeout)
+        except Exception as exc:
+            print(f"⚠️ {pkg_name}: skipped update check ({exc}).")
+            continue
+
+        local_parsed = parse_version(local_ver)
+        latest_parsed = parse_version(latest_ver)
+        if local_parsed is None or latest_parsed is None:
+            print(f"ℹ️ {pkg_name}: installed {local_ver}, PyPI latest {latest_ver}.")
+            continue
+
+        if latest_parsed > local_parsed:
+            outdated[pkg_name] = (local_ver, latest_ver)
+            print(f"⬆️ {pkg_name}: {local_ver} -> {latest_ver} available.")
+        else:
+            print(f"✅ {pkg_name}: {local_ver} is up to date (PyPI: {latest_ver}).")
+
+    if "jmcomic-ai" in outdated:
+        print("💡 To upgrade jmcomic-ai: jmai update --dry-run (preview), then jmai update")
+        print("💡 After upgrading, sync local skill copies: jmai skills install")
+    elif "jmcomic" in outdated:
+        print("💡 To upgrade jmcomic: run 'jmai update' or upgrade jmcomic in this environment (e.g. pip install -U jmcomic)")
 
 
 def check_network():
@@ -149,6 +276,8 @@ def main():
     check_python_version()
     print("-" * 20)
     dependencies_ok = check_dependencies()
+    print("-" * 20)
+    check_updates()
     print("-" * 20)
     check_config()
     print("-" * 20)

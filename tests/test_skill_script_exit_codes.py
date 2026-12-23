@@ -86,9 +86,11 @@ class TestSkillScriptExitCodes(unittest.TestCase):
             delete=False,
             password=None,
             outdir=None,
+            no_install_deps=False,
             dir_rule=None,
             base_dir=None,
             level="photo",
+            targets=None,
         )
         service = Mock()
         service.post_process.return_value = {"status": "error", "message": "failed"}
@@ -103,6 +105,7 @@ class TestSkillScriptExitCodes(unittest.TestCase):
     def test_doctor_failure_exits_nonzero(self):
         with (
             patch.object(doctor, "check_dependencies", return_value=False),
+            patch.object(doctor, "check_updates"),
             patch.object(doctor, "check_config"),
             patch.object(doctor, "check_network", return_value=True),
             self.assertRaises(SystemExit) as exit_context,

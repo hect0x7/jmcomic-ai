@@ -8,12 +8,15 @@ contract required by the declared dependency baseline (see CHANGELOG 0.0.10).
 """
 
 import asyncio
+import importlib.util
+import io
 import json
 import logging
 import os
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -236,6 +239,66 @@ class TestJmcomicCompatibility(unittest.TestCase):
                 )
             )
         )
+
+    def test_option_schema_accepts_2_7_17_shortcuts_and_metadata_plugin(self):
+        project_root = Path(__file__).resolve().parents[1]
+        schema_path = project_root / "src" / "jmcomic_ai" / "skills" / "jmcomic" / "assets" / "option_schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+
+        from jsonschema import Draft7Validator
+
+        validator = Draft7Validator(schema)
+        valid_cases = [
+            {
+                "dir_rule": {"rule": "Bd/Atitle", "replace": {"[旧]": "[新]"}},
+                "download": {
+                    "image": {"allowed_suffix": [".jpg", ".webp"]},
+                    "metadata": ["jms", "comicinfo", "calibre"],
+                    "cover": "_3x4",
+                    "progress": True,
+                },
+            },
+            {
+                "download": {
+                    "metadata": [],
+                    "cover": {"size": "_3x4", "dir_rule": {"rule": "Bd/Aid/cover.jpg", "replace": {"a": "b"}}},
+                    "progress": {"log_file": "p.log", "log_dir": "logs", "enable_log_file": False, "terminal_log_lines": 4},
+                },
+                "plugins": {
+                    "after_photo": [
+                        {"plugin": "metadata"},
+                        {
+                            "plugin": "metadata",
+                            "kwargs": {
+                                "targets": ["jms", "calibre"],
+                                "jms_format": "json",
+                                "calibre_include_cover": True,
+                                "calibre_fields": None,
+                            },
+                        },
+                    ],
+                    "after_album": [
+                        {"plugin": "download_cover"},
+                        {"plugin": "img2pdf", "kwargs": {"write_metadata": False, "delete_original_file": True}},
+                    ],
+                },
+            },
+        ]
+        for case in valid_cases:
+            with self.subTest(case=case):
+                errors = list(validator.iter_errors(case))
+                self.assertFalse(errors, errors)
+
+        invalid_cases = [
+            {"download": {"metadata": "invalid_target"}},
+            {"download": {"progress": {"unknown_key": True}}},
+            {"download": {"cover": {"dir_rule": {"base_dir": "./"}}}},
+            {"plugins": {"after_photo": [{"plugin": "metadata", "kwargs": {"jms_format": "xml"}}]}},
+            {"plugins": {"after_photo": [{"plugin": "metadata", "kwargs": {"unknown_arg": 1}}]}},
+        ]
+        for case in invalid_cases:
+            with self.subTest(invalid_case=case):
+                self.assertTrue(list(validator.iter_errors(case)))
 
     def test_download_result_paths_are_resolved(self):
         result = SimpleNamespace(
@@ -936,6 +999,110 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                     self.assertNotIn("CANARY_ENV_SECRET_42", saved_text)
                     self.assertTrue(all(isinstance(h, logging.FileHandler) for h in jm_logger.handlers))
             finally:
+                self._close_temp_handlers(root)
+
+    def test_pretty_log_and_download_progress_never_pollute_stdout_or_strip_task_handlers(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            option_path = root / "option.yml"
+            option_path.write_text(
+                'version: "2.1"\n'
+                "log: pretty\n"
+                "download:\n"
+                "  progress: true\n"
+                "  metadata: [jms]\n"
+                "  cover: _3x4\n"
+                "  image:\n"
+                "    allowed_suffix: [.jpg]\n"
+                "dir_rule:\n"
+                "  rule: Bd/Atitle\n"
+                "  replace:\n"
+                "    foo: bar\n",
+                encoding="utf-8",
+            )
+            orig_cwd = os.getcwd()
+            orig_downloader = JmModuleConfig.CLASS_DOWNLOADER
+            orig_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+            orig_log_flag = JmModuleConfig.FLAG_ENABLE_JM_LOG
+            real_find_spec = importlib.util.find_spec
+
+            def fake_find_spec(name, package=None):
+                if name == "rich":
+                    return None
+                return real_find_spec(name, package)
+
+            stdout = io.StringIO()
+            try:
+                os.chdir(root)
+                with (
+                    patch("importlib.util.find_spec", side_effect=fake_find_spec),
+                    redirect_stdout(stdout),
+                ):
+                    service = JmcomicService(
+                        option_path=str(option_path),
+                        task_log_dir=str(root / "tasks"),
+                        log_path=str(root / "service.log"),
+                    )
+                    # Simulate a concurrent download task holding a per-task file handler on jm_logger.
+                    with service._download_task_log("download-album", "123", "concurrent-task") as (_, task_log):
+                        task_handlers_before = [
+                            h for h in jm_logger.handlers
+                            if isinstance(h, logging.FileHandler) and Path(h.baseFilename).resolve() == task_log.resolve()
+                        ]
+                        self.assertEqual(1, len(task_handlers_before))
+
+                        msg = service.update_option(
+                            {
+                                "download": {
+                                    "progress": {"enable_log_file": False, "terminal_log_lines": 4},
+                                    "metadata": ["jms", "comicinfo"],
+                                    "cover": True,
+                                    "image": {"allowed_suffix": [".jpg", ".webp"]},
+                                },
+                                "dir_rule": {"replace": {"baz": "qux"}},
+                            }
+                        )
+                        self.assertIn("option updated and saved", msg)
+                        service.reload_option()
+
+                        # The active concurrent task handler must NOT have been wiped by enable_pretty_log().
+                        self.assertIn(task_handlers_before[0], jm_logger.handlers)
+
+                    # Invalid shortcut values are rejected without corrupting option.yml or global log flag.
+                    self.assertTrue(JmModuleConfig.FLAG_ENABLE_JM_LOG)
+                    bad_msg = service.update_option({"log": False, "download": {"metadata": "invalid_target"}})
+                    self.assertIn("option update failed", bad_msg)
+                    self.assertTrue(JmModuleConfig.FLAG_ENABLE_JM_LOG)
+
+                    # Clearing shortcuts with null works cleanly.
+                    clear_msg = service.update_option(
+                        {
+                            "download": {"metadata": None, "cover": None, "image": {"allowed_suffix": None}},
+                            "dir_rule": {"replace": None},
+                        }
+                    )
+                    self.assertIn("option updated and saved", clear_msg)
+                    self.assertIsNone(service.option.download.get("metadata"))
+                    self.assertIsNone(service.option.dir_rule.replace)
+
+                    # copy_option() in DownloadTasks must also succeed without rich.
+                    with jm_task_context(cli_json_mode=True):
+                        copied = service.option.copy_option()
+                    self.assertEqual({"enable_log_file": False, "terminal_log_lines": 4}, copied.download.get("progress"))
+
+                self.assertEqual("", stdout.getvalue())
+                self.assertFalse((root / "jmcomic-download.log").exists())
+                self.assertIs(orig_downloader, JmModuleConfig.CLASS_DOWNLOADER)
+                self.assertIs(orig_async_downloader, JmModuleConfig.CLASS_ASYNC_DOWNLOADER)
+                self.assertTrue(all(isinstance(h, logging.FileHandler) for h in jm_logger.handlers))
+                saved_yaml = option_path.read_text(encoding="utf-8")
+                self.assertIn("log: pretty", saved_yaml)
+                self.assertIn("progress:", saved_yaml)
+            finally:
+                os.chdir(orig_cwd)
+                JmModuleConfig.CLASS_DOWNLOADER = orig_downloader
+                JmModuleConfig.CLASS_ASYNC_DOWNLOADER = orig_async_downloader
+                JmModuleConfig.FLAG_ENABLE_JM_LOG = orig_log_flag
                 self._close_temp_handlers(root)
 
 

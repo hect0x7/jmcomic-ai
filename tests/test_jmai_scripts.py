@@ -70,6 +70,32 @@ class TestPostProcessOutdir(unittest.TestCase):
         ):
             post_process.main()
 
+    def test_metadata_type_forwards_targets_and_rejects_inapplicable_flags(self):
+        default_params = self._run_main(["--id", "123", "--type", "metadata"])
+        self.assertEqual({"level": "photo"}, default_params)
+
+        multi_params = self._run_main(
+            ["--id", "123", "--type", "metadata", "--level", "album", "--targets", "jms, comicinfo, calibre"]
+        )
+        self.assertEqual({"level": "album", "targets": ["jms", "comicinfo", "calibre"]}, multi_params)
+
+        for bad_argv in (
+            ["--id", "1", "--type", "metadata", "--delete"],
+            ["--id", "1", "--type", "metadata", "--outdir", "/x"],
+            ["--id", "1", "--type", "metadata", "--dir-rule", "Bd/a", "--base-dir", "/x"],
+            ["--id", "1", "--type", "metadata", "--password", "pw"],
+            ["--id", "1", "--type", "metadata", "--targets", " , "],
+            ["--id", "1", "--type", "zip", "--targets", "jms"],
+        ):
+            with (
+                self.subTest(bad_argv=bad_argv),
+                patch("sys.argv", ["script", *bad_argv]),
+                patch.object(post_process, "ensure_dependencies") as ensure,
+                self.assertRaises(SystemExit),
+            ):
+                post_process.main()
+            ensure.assert_not_called()
+
 
 class TestPostProcessDependencies(unittest.TestCase):
     def test_invalid_argument_combo_does_not_install_dependencies(self):

@@ -83,7 +83,9 @@ independent CLI background tasks do not share a global concurrency cap.
 are PNGs. PDF needs `img2pdf`; if missing, install it explicitly before retrying. Requested outputs
 are checked after download. If export fails, inspect the item's error, available image paths and
 `missing_exports`, then retry the unfinished item. Existing plugins still apply; deletion plugins
-can remove source images.
+can remove source images. To emit chapter metadata (`meta_jm.yml`, `ComicInfo.xml`, `metadata.opf`)
+during download, configure `download.metadata` in `option.yml`; ZIP/PDF exports and cleanup
+automatically handle generated metadata files alongside the exported images.
 
 ## Results and exit codes
 
@@ -101,8 +103,10 @@ exits 0 even when the queried task failed: inspect its JSON `status`.
 
 Task reports contain titles and absolute paths, but do not serialize the full configuration or account
 cookies. Treat reports and task logs as local runtime data. `JM_LOG_PATH` selects the global log file;
-ordinary runtime logs are file-only. Keep terminal-progress plugins such as `download_progress` off
-when consuming JSON or using MCP stdio; use task progress or MCP notifications instead.
+ordinary runtime logs are file-only. JMComic AI automatically suppresses `download.progress` and the
+`download_progress` plugin during MCP stdio, CLI `--json`, and background tasks to keep structured
+output and task logs isolated, while preserving the setting on disk for shared use with the
+interactive `jmcomic` CLI; use task progress or MCP notifications instead.
 
 ## Script entrypoints
 

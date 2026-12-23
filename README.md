@@ -25,7 +25,7 @@ https://github.com/user-attachments/assets/98f6ca35-9b74-4f93-ab00-444455630075
 
 **JMComic AI** 是为 [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python) 提供的 **AI Skills 增强** 和 **MCP (Model Context Protocol) 支持**。
 
-依赖 `jmcomic >= 2.7.16, < 3.0.0`。提供 **42 个 MCP 工具**和 **23 个 CLI 脚本**，覆盖内容发现、收藏与评论、账号互动、下载和导出。
+依赖 `jmcomic >= 2.7.17`。提供 **42 个 MCP 工具**和 **23 个 CLI 脚本**，覆盖内容发现、收藏与评论、账号互动、下载和导出。
 
 ![项目介绍](https://raw.githubusercontent.com/hect0x7/hect0x7/master/images/jmcomic-intro-main.png)
 
@@ -62,14 +62,14 @@ https://github.com/user-attachments/assets/98f6ca35-9b74-4f93-ab00-444455630075
 | 📥 **下载** | 整本/单章/封面下载、批量下载、下载前预览、章节选择和分层并发控制 |
 | ⏯️ **任务控制** | 后台启动、逐项进度、协作取消、只重试未完成项、跨重启读取任务报告 |
 | 🧾 **任务追踪** | 下载返回任务 ID 与专属日志路径，运行日志仅写入文件 |
-| 📦 **后处理** | 下载时直接生成 ZIP、PDF 或长图，也可单独转换已下载内容 |
+| 📦 **后处理** | 下载时直接生成 ZIP、PDF 或长图，也可单独转换已下载内容或补写章节元数据（`meta_jm.yml` / `ComicInfo.xml` / `metadata.opf`） |
 | 📊 **数据整理** | 搜索结果导出 CSV/JSON、排行榜快照与变化追踪 |
 | ⚙️ **配置与账户** | 动态修改下载配置、配置校验与格式转换、账户登录、每日签到与凭证持久化 |
 | 🩺 **诊断** | 检查运行环境、配置文件、网络与域名可用性 |
 | 📱 **APK 获取** | 从 `hect0x7/JMComic-APK` 的最新 GitHub Release 下载安卓安装包 |
-| 📖 **本地阅读** | Agent 直接调用可选依赖 `jm-view-server` 提供的 `jms`，用电脑或手机浏览器阅读已下载内容 |
-| 🧠 **Skills + CLI** | 技能手册、19 个配套脚本，以及 `jmai` / `jmcomic-ai` 命令行入口 |
-| 🔌 **MCP** | 22 个工具、3 个知识资源，支持 stdio、SSE 与 HTTP 传输 |
+| 📖 **本地阅读** | Agent 直接调用可选依赖 `jm-view-server` 提供的 `jms`，用电脑或手机浏览器阅读已下载内容（搭配 `download.metadata: true` 自动识别书名、作者、标签与章节） |
+| 🧠 **Skills + CLI** | 技能手册、23 个配套脚本，以及 `jmai` / `jmcomic-ai` 命令行入口 |
+| 🔌 **MCP** | 42 个工具、3 个知识资源，支持 stdio、SSE 与 HTTP 传输 |
 
 ---
 
@@ -175,7 +175,7 @@ skills/jmcomic/
     ├── delete_favorite_album.py    # ➖ 从收藏移除本子
     ├── download_covers.py          # 🖼️ 批量下载封面
     ├── ranking_tracker.py          # 📊 排行榜追踪
-    ├── post_process.py             # 📦 后处理（ZIP/PDF/长图）
+    ├── post_process.py             # 📦 后处理（ZIP/PDF/长图/元数据）
     ├── validate_config.py          # ✅ 配置校验与格式转换
     ├── login.py                    # 🔐 登录与会话管理
     ├── daily_checkin.py            # 📅 每日签到与补签
@@ -187,7 +187,7 @@ skills/jmcomic/
 安装 Skill 后，Agent 还能承接以下自然语言请求：
 
 - “帮我下载最新版禁漫 APK”：从 [`hect0x7/JMComic-APK`](https://github.com/hect0x7/JMComic-APK/releases/latest) 获取最新 Release，校验文件大小和 SHA-256 后返回本地路径，不会自动安装 APK。
-- “帮我启动本地看本”：Agent 先运行上游 `jms --help` 获取当前参数，再直接调用 [`jm-view-server`](https://github.com/hect0x7/jm-view-server) 提供的 `jms` 共享指定下载目录；默认仅本机访问，开启手机或局域网访问时必须设置密码。
+- “帮我启动本地看本”：Agent 先运行上游 `jms --help` 获取当前参数，再直接调用 [`jm-view-server`](https://github.com/hect0x7/jm-view-server) 提供的 `jms` 共享指定下载目录；默认仅本机访问，开启手机或局域网访问时必须设置密码。在 `option.yml` 中开启 `download.metadata: true` 后，下载会自动生成 `meta_jm.yml`，`jms` 可直接识别书名、作者、标签与章节信息（已有目录也可用 `post_process` 补写元数据）。
 - “下载这个本子并打开看”：下载成功后把返回的绝对 `download_path` 直接传给上游 `jms`。仅请求下载时，Agent 只推荐这项后续操作，不会擅自启动服务。
 
 ---
@@ -244,7 +244,7 @@ skills/jmcomic/
 
 | 工具 | 功能 | 支持格式 |
 |:---|:---|:---|
-| `post_process` | 对已下载内容进行格式转换并返回真实产物路径 | 📦 ZIP · 📄 PDF · 🖼️ 长图拼接 |
+| `post_process` | 对已下载内容进行格式转换或补写元数据并返回真实产物路径 | 📦 ZIP · 📄 PDF · 🖼️ 长图拼接 · 🏷️ 章节元数据 |
 
 ### 配置与账户
 
@@ -298,7 +298,7 @@ JMComic AI 提供了两条独立路线，**选择其中一条**即可：
     jmai skills install --platform all
     ```
     安装和卸载交互固定使用英文。
-    使用 `--yes` 且未指定 `--platform` 时，为保持向后兼容，会默认安装到 Claude。
+    使用 `--yes` 且未指定 `--platform` 时，默认同步或卸载全部支持平台（Claude、Codex、Gemini CLI，与交互模式默认选项一致）。
     如果目标 `jmcomic` 目录是外部管理的软链接，卸载命令只会提示并跳过，不会删除链接或链接目标。
 2.  各平台用户级安装目录：
     - Claude：`~/.claude/skills/jmcomic`

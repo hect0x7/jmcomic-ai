@@ -469,7 +469,7 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
     async def test_actual_zip_and_long_image_exports(self):
         from zipfile import ZipFile
 
-        from jmcomic import JmAlbumDetail, JmPhotoDetail
+        from jmcomic import BaseDownloader, JmAlbumDetail, JmPhotoDetail
         from PIL import Image
 
         def export(option, jm_id, **kwargs):
@@ -479,17 +479,15 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
             directory.mkdir(parents=True, exist_ok=True)
             image = directory / "1.jpg"
             Image.new("RGB", (4, 4), "red").save(image)
-            manifest = SimpleNamespace(image_filepath_list=[str(image)], export_filepath_dict={})
 
-            def record(detail, path):
-                manifest.export_filepath_dict.setdefault(Path(path).suffix[1:], []).append(path)
-
-            downloader = SimpleNamespace(
-                download_success_dict={album: {photo: [(str(image), SimpleNamespace(save_path=str(image), index=1))]}},
-                record_export_filepath=record,
-            )
+            downloader = BaseDownloader(option)
+            downloader.begin_manifest(photo)
+            downloader.download_success_dict[album] = {
+                photo: [(str(image), SimpleNamespace(save_path=str(image), index=1))]
+            }
             for feature in kwargs["extra"]:
                 feature.invoke(option, "after_photo", photo=photo, downloader=downloader)
+            manifest = downloader.finish_manifest(photo)
             photo.save_path = str(directory)
             return SimpleNamespace(detail=photo, duration=0.1, manifest=manifest)
 

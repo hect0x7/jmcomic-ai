@@ -47,9 +47,13 @@ def ensure_dependencies(process_type: str, auto_install: bool = True) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Post-process downloaded JMComic albums (Zip, PDF, LongImg)")
+    parser = argparse.ArgumentParser(
+        description="Post-process downloaded JMComic albums (Zip, PDF, LongImg, Metadata)"
+    )
     parser.add_argument("--id", required=True, help="Album ID to process")
-    parser.add_argument("--type", required=True, choices=["zip", "img2pdf", "long_img"], help="Processing type")
+    parser.add_argument(
+        "--type", required=True, choices=["zip", "img2pdf", "long_img", "metadata"], help="Processing type"
+    )
     parser.add_argument("--option", help="Path to option.yml")
     parser.add_argument("--delete", action="store_true", help="Delete original files after processing")
     parser.add_argument("--password", help="Password for encryption (Zip/PDF)")
@@ -59,8 +63,21 @@ def main():
     parser.add_argument("--dir-rule", help="Output DSL rule, e.g. 'Bd/{Atitle}/{Pindex}.zip'")
     parser.add_argument("--base-dir", help="Base directory used with --dir-rule")
     parser.add_argument("--level", choices=["album", "photo"], default="photo", help="Processing level (default: photo)")
+    parser.add_argument(
+        "--targets",
+        help="Metadata targets for --type metadata, comma-separated: jms,comicinfo,calibre (default: jms)",
+    )
 
     args = parser.parse_args()
+
+    if args.targets and args.type != "metadata":
+        parser.error("--targets is only supported for --type metadata")
+
+    if args.type == "metadata":
+        if args.delete:
+            parser.error("--delete is not supported for --type metadata")
+        if args.outdir or args.dir_rule or args.base_dir:
+            parser.error("--outdir/--dir-rule/--base-dir are not supported for --type metadata")
 
     if args.outdir and (args.dir_rule or args.base_dir):
         parser.error("--outdir cannot be used with --dir-rule/--base-dir")
@@ -71,8 +88,14 @@ def main():
     if args.base_dir and not args.dir_rule:
         parser.error("--dir-rule is required when using --base-dir")
 
-    if args.password and args.type == "long_img":
+    if args.password and args.type not in ("zip", "img2pdf"):
         parser.error("--password is only supported for zip or img2pdf")
+
+    targets = None
+    if args.targets is not None:
+        targets = [item.strip() for item in args.targets.split(",") if item.strip()]
+        if not targets:
+            parser.error("--targets must specify at least one target: jms, comicinfo, calibre")
 
     # 参数校验全部通过后再装依赖，避免无效命令也去改环境
     ensure_dependencies(args.type, auto_install=not getattr(args, "no_install_deps", False))
@@ -80,21 +103,25 @@ def main():
     service = JmcomicService(args.option)
 
     params = {"level": args.level}
-    if args.delete:
-        params["delete_original_file"] = True
-    if args.password:
-        params["encrypt"] = {"password": args.password}
+    if args.type == "metadata":
+        if targets is not None:
+            params["targets"] = targets
+    else:
+        if args.delete:
+            params["delete_original_file"] = True
+        if args.password:
+            params["encrypt"] = {"password": args.password}
 
-    if args.dir_rule and args.base_dir:
-        params["dir_rule"] = {"rule": args.dir_rule, "base_dir": args.base_dir}
-    elif args.outdir:
-        # The plugin writes the processed file AT the path produced by the rule.
-        # A bare "Bd" rule resolves to --outdir itself (a directory), which makes
-        # the writer fail with PermissionError. Always append a filename with the
-        # proper extension so the output lands INSIDE the given directory.
-        ext = {"zip": "zip", "img2pdf": "pdf", "long_img": "png"}[args.type]
-        filename = "[JM{Aid}]{Atitle}" if args.level == "album" else "[JM{Pid}]{Ptitle}"
-        params["dir_rule"] = {"rule": f"Bd/{filename}.{ext}", "base_dir": args.outdir}
+        if args.dir_rule and args.base_dir:
+            params["dir_rule"] = {"rule": args.dir_rule, "base_dir": args.base_dir}
+        elif args.outdir:
+            # The plugin writes the processed file AT the path produced by the rule.
+            # A bare "Bd" rule resolves to --outdir itself (a directory), which makes
+            # the writer fail with PermissionError. Always append a filename with the
+            # proper extension so the output lands INSIDE the given directory.
+            ext = {"zip": "zip", "img2pdf": "pdf", "long_img": "png"}[args.type]
+            filename = "[JM{Aid}]{Atitle}" if args.level == "album" else "[JM{Pid}]{Ptitle}"
+            params["dir_rule"] = {"rule": f"Bd/{filename}.{ext}", "base_dir": args.outdir}
 
     result = service.post_process(args.id, args.type, params)
     print(result)

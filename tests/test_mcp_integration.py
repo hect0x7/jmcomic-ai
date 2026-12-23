@@ -81,6 +81,15 @@ def _start_favorite_stdio_server(log_path: str):
         run_server("stdio", service)
 
 
+def _start_pretty_progress_stdio_server(option_path: str, log_path: str, task_dir: str):
+    """Boot a real JmcomicService over stdio with log: pretty and download.progress: true."""
+    from jmcomic_ai.core import JmcomicService
+    from jmcomic_ai.mcp.server import run_server
+
+    service = JmcomicService(option_path=option_path, task_log_dir=task_dir, log_path=log_path)
+    run_server("stdio", service)
+
+
 class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         policy = hidden_windows_processes()
@@ -248,6 +257,44 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(result.structuredContent, json.loads(result.content[0].text))
                             for key, value in expected.items():
                                 self.assertEqual(value, result.structuredContent[key])
+
+    async def test_pretty_log_and_download_progress_option_keeps_stdio_clean(self):
+        """log: pretty + download.progress: true must not corrupt MCP stdio JSON-RPC or drop CWD logs."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            option_path = root / "option.yml"
+            option_path.write_text(
+                'version: "2.1"\n'
+                "log: pretty\n"
+                "download:\n"
+                "  progress: true\n"
+                "  metadata: true\n",
+                encoding="utf-8",
+            )
+            repo_root = str(Path(__file__).resolve().parents[1])
+            env = {**os.environ, "PYTHONPATH": repo_root}
+            server = StdioServerParameters(
+                command=stdio_python(),
+                args=[
+                    "-B",
+                    "-c",
+                    "import sys; from tests.test_mcp_integration import _start_pretty_progress_stdio_server; "
+                    "_start_pretty_progress_stdio_server(sys.argv[1], sys.argv[2], sys.argv[3])",
+                    str(option_path),
+                    str(root / "mcp.log"),
+                    str(root / "tasks"),
+                ],
+                cwd=str(root),
+                env=env,
+            )
+            async with stdio_client(server) as (read_stream, write_stream):
+                async with ClientSession(
+                    read_stream, write_stream, read_timeout_seconds=timedelta(seconds=10)
+                ) as session:
+                    await session.initialize()
+                    tools_res = await session.list_tools()
+                    self.assertEqual(42, len(tools_res.tools))
+                    self.assertFalse((root / "jmcomic-download.log").exists())
 
 
 def _start_mcp_server(port: int):

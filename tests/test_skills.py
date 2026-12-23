@@ -46,19 +46,37 @@ class TestSkillPlatformCli(unittest.TestCase):
     def setUp(self):
         self.runner = CliRunner()
 
-    def test_non_interactive_install_remains_claude_only(self):
+    def test_non_interactive_install_and_uninstall_default_to_all_platforms(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             home_dir = Path(temp_dir)
             with patch("pathlib.Path.home", return_value=home_dir):
-                result = self.runner.invoke(app, ["skills", "install", "--yes"])
+                install_result = self.runner.invoke(app, ["skills", "install", "--yes"])
 
-            self.assertEqual(0, result.exit_code, result.output)
-            self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "SKILL.md").is_file())
+            self.assertEqual(0, install_result.exit_code, install_result.output)
+            for target_dir in SkillManager.get_platform_target_dirs("all", home_dir).values():
+                self.assertTrue((target_dir / "jmcomic" / "SKILL.md").is_file())
             self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "album_comments.py").is_file())
             self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "forum_comments.py").is_file())
             scripts = home_dir / ".claude" / "skills" / "jmcomic" / "scripts"
             for name in ("daily_checkin", "account_activity", "comment_action", "discovery", "manage_favorite_folder"):
                 self.assertTrue((scripts / f"{name}.py").is_file())
+
+            with patch("pathlib.Path.home", return_value=home_dir):
+                uninstall_result = self.runner.invoke(app, ["skills", "uninstall", "--yes"])
+
+            self.assertEqual(0, uninstall_result.exit_code, uninstall_result.output)
+            self.assertIn("Skills uninstalled successfully", uninstall_result.output)
+            for target_dir in SkillManager.get_platform_target_dirs("all", home_dir).values():
+                self.assertFalse((target_dir / "jmcomic").exists())
+
+    def test_non_interactive_install_explicit_single_platform_is_isolated(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            home_dir = Path(temp_dir)
+            with patch("pathlib.Path.home", return_value=home_dir):
+                result = self.runner.invoke(app, ["skills", "install", "--platform", "claude", "--yes"])
+
+            self.assertEqual(0, result.exit_code, result.output)
+            self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "SKILL.md").is_file())
             self.assertFalse((home_dir / ".agents" / "skills" / "jmcomic").exists())
             self.assertFalse((home_dir / ".gemini" / "skills" / "jmcomic").exists())
 

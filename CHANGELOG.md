@@ -4,6 +4,20 @@
 
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 
+## [0.1.14] - 2026-12-23
+
+### Added
+- `post_process` 新增 `metadata` 后处理模式（CLI 支持 `--targets jms,comicinfo,calibre`），支持为已下载本子补写元数据；导出 ZIP/PDF/长图时自动排除 `cover.jpg` 并联动处理已有元数据。
+- `doctor.py` 新增非阻塞版本检查，并在 Skill 手册补充按需检查更新与升级前确认指引；`validate_config.py` 按需展示新快捷配置摘要。
+
+### Changed
+- `jmcomic` 依赖调整为纯下限 `>=2.7.17`，同步适配漫画元数据导出、PDF 文档属性写入及 `download.metadata`、`download.cover`、`download.progress`、`dir_rule.replace`、`download.image.allowed_suffix` 快捷配置，并更新配置 Schema 与 Skill 文档。
+- `jmai skills install/uninstall` 配合 `--yes` 未指定 `--platform` 时，默认操作全部支持平台（Claude、Codex、Gemini CLI）。
+
+### Fixed
+- 修复 `option.yml` 开启 `download.progress` 或 `log: pretty` 时在 MCP（stdio）、CLI `--json`、后台任务与配置校验下污染 `stdout` 或影响任务日志的问题，同时保留磁盘原配置。
+- 修复升级 `jmcomic 2.7.17` 后对本地已有图片执行后处理导出时的兼容性问题。
+
 ## [0.1.13] - 2026-12-16
 
 ### Added

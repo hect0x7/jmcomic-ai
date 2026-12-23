@@ -9,6 +9,7 @@ Usage:
 """
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ except ImportError:
     from _script_utils import exit_for_import_error  # type: ignore[no-redef]
 
 try:
-    from jmcomic import AuthExpiredException, JmOption, create_option_by_file
+    from jmcomic import AuthExpiredException, JmModuleConfig, JmOption, PackerUtil, jm_task_context
 except ImportError as exc:
     exit_for_import_error(exc, "jmcomic", "Please install: pip install jmcomic")
 
@@ -54,12 +55,31 @@ def validate_config(config_path: Path) -> tuple[bool, JmOption | None, str]:
     if not config_path.exists():
         return False, None, f"File not found: {config_path}"
 
+    prev_log_flag = JmModuleConfig.FLAG_ENABLE_JM_LOG
     try:
-        option = create_option_by_file(str(config_path))
+        raw_option, _ = PackerUtil.unpack(str(config_path))
+        if not isinstance(raw_option, dict):
+            return False, None, "Could not load configuration (ValueError). Check its format and settings."
+        raw_log = raw_option.get("log")
+        sanitized = copy.deepcopy(raw_option)
+        sanitized.setdefault("filepath", str(config_path))
+        # Disable jm_log during validation so log: pretty and after_init plugins
+        # cannot clear handlers or print ANSI/Rich banners to stdout.
+        sanitized["log"] = False
+        with jm_task_context(cli_json_mode=True):
+            option = JmOption.construct(sanitized)
+        if raw_log == "pretty":
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = True
+        elif raw_log is None:
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_log_flag
+        else:
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = bool(raw_log)
         return True, option, ""
     except AuthExpiredException:
+        JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_log_flag
         return False, None, "Login expired. Sign in again or update auth.cookies."
     except Exception as e:
+        JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_log_flag
         return False, None, f"Could not load configuration ({type(e).__name__}). Check its format and settings."
 
 
@@ -110,11 +130,26 @@ def print_config_summary(option: JmOption):
     threading = option.download.get('threading', {})
     print(f"  - Image threads: {threading.get('image', 20)}")
     print(f"  - Photo threads: {threading.get('photo', 5)}")
+    image_cfg = option.download.get('image', {})
+    allowed_suffix = image_cfg.get('allowed_suffix') if isinstance(image_cfg, dict) else None
+    if allowed_suffix:
+        print(f"  - Allowed suffixes: {allowed_suffix}")
+    metadata_cfg = option.download.get('metadata')
+    if metadata_cfg:
+        print(f"  - Metadata: {metadata_cfg}")
+    cover_cfg = option.download.get('cover')
+    if cover_cfg:
+        print(f"  - Cover: {cover_cfg}")
+    progress_cfg = option.download.get('progress')
+    if progress_cfg:
+        print(f"  - Progress: {progress_cfg}")
 
     # Directory settings
     print("\n📂 Directory:")
     print(f"  - Base dir: {option.dir_rule.base_dir}")
     print(f"  - Rule: {option.dir_rule.rule_dsl}")
+    if option.dir_rule.replace:
+        print(f"  - Replace rules: {option.dir_rule.replace}")
 
     # Proxy settings
     postman_meta = option.client.get('postman', {}).get('meta_data', {})

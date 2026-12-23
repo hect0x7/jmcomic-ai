@@ -17,8 +17,8 @@ Activate this skill when the user wants to:
 - Complete daily account check-in (idempotent: distinguishes newly checked in vs already checked in today)
 - Download entire albums or specific chapters (**Returns structured dict with status, paths, and metadata**)
 - Get detailed information about a manga album (API client automatically resolves sub-chapter IDs to their parent album)
-- Configure download settings (paths, concurrency, proxies, top-level `auth`)
-- Post-process downloaded content (Zip, PDF, LongImage) with **native parameters or `dir_rule`**
+- Configure download settings (paths, text replacement, concurrency, image suffix filter, metadata/cover export, proxies, top-level `auth`)
+- Post-process downloaded content (Zip, PDF, LongImage, Metadata) with **native parameters or `dir_rule`**
 - Download the latest Android APK published by `hect0x7/JMComic-APK`
 - Run `jms --help` to obtain the current upstream options, then invoke `jms` directly for an existing or newly downloaded manga directory
 
@@ -41,8 +41,12 @@ setting worker limits, exporting, or managing tasks. It also describes the MCP t
 
 Use `post_process` for images already on disk. ZIP, PDF, and long-image exports use
 `[JM车号]标题` by default; pass `filename_rule` or a full `dir_rule` to customize the output.
-Pages are ordered naturally (1, 2, 10). PDF supports `encrypt: {type: random}` as well as
-fixed passwords; read `references/reference.md` for encryption dependencies and log handling.
+Pages are ordered naturally (1, 2, 10) and exclude `cover.jpg`. PDF writes title, author,
+description, and tags into PDF document metadata by default (`write_metadata: false` disables
+this) and supports `encrypt: {type: random}` as well as fixed passwords; read
+`references/reference.md` for encryption dependencies and log handling. Use
+`process_type="metadata"` to backfill chapter metadata (`meta_jm.yml`, `ComicInfo.xml`,
+`metadata.opf`) for already-downloaded albums without re-downloading.
 
 ### Search and discovery
 
@@ -200,8 +204,9 @@ completion; `"error"` indicates missing credentials, invalid `user_id`, or upstr
 This skill supports advanced post-processing of downloaded manga. It returns structured data including the **output path** of the generated file.
 
 - **📦 Zip Compression**: Pack an entire album or individual chapters into a ZIP file.
-- **📄 PDF Conversion**: Merge all images of an album into a single PDF document.
+- **📄 PDF Conversion**: Merge all images of an album into a single PDF document (embeds document metadata by default; set `write_metadata: false` to disable).
 - **🖼️ Long Image Merging**: Combine all pages of a chapter into one continuous long image.
+- **🏷️ Metadata Export**: Backfill chapter metadata (`meta_jm.yml`, `ComicInfo.xml`, `metadata.opf`) for already-downloaded albums via `process_type="metadata"`.
 
 **`post_process(album_id: str, process_type: str, params: dict = None)`** returns:
 ```python
@@ -254,13 +259,20 @@ For detailed configuration options, refer to:
 Common configuration examples:
 
 ```yaml
-# Change download directory
+# Change download directory and optional directory text replacement
 dir_rule:
   base_dir: "/path/to/downloads"
   rule: "Bd / Ptitle"
+  # replace:
+  #   old_text: new_text
 
-# Adjust concurrency
+# Adjust concurrency, metadata/cover export, and image suffix filter
 download:
+  metadata: true         # true -> meta_jm.yml for jm-view-server; or [jms, comicinfo, calibre]
+  cover: true            # Save cover.jpg in the album root directory (or '_3x4' / {size, dir_rule})
+  image:
+    decode: true
+    # allowed_suffix: [".gif"]  # Optional original-extension whitelist
   threading:
     image: 20  # Max concurrent image downloads
     photo: 5   # Max concurrent chapter downloads
@@ -309,13 +321,13 @@ The `scripts/` directory provides utility tools for common tasks. All tools supp
 | `manage_favorite_folder.py` | Create, rename or delete empty folders and move favorites. |
 | `comment_action.py` | Post, reply and delete comments. |
 | `account_activity.py` | Likes, history, tracking, favorite tags and profile. |
-| `doctor.py` | Environment diagnostics: Python version, deps, config status, network/domain checks. |
+| `doctor.py` | Environment diagnostics: Python version, installed `jmcomic-ai`/`jmcomic` versions, non-blocking PyPI update check, config status, and network/domain checks. |
 | `check_domains.py` | Comprehensive domain health checker: tests latency, HTTP status, redirect chains (301/302), Cloudflare WAF challenges (403), and SSL validity across API and HTML candidate domains; outputs best recommended domains. |
 | `login.py` | Authenticate with JMComic (API/HTML/both), query user statistics (UID, coins, EXP, level, favorites), and persist session cookies (`--save`) or top-level `auth` config (`--save-auth env\|password`) to `option.yml`. |
 | `daily_checkin.py` | Perform daily account check-in and print structured JSON (`checked_in` / `already_checked_in` exit 0; `error` exits 1). |
 | `batch_download.py` | Download multiple albums from a list of IDs (CLI or file) with progress/error summary. |
 | `download_photo.py` | Download specific chapters/photos without fetching whole albums. |
-| `validate_config.py` | Validate `option.yml` (including redacted `auth` summary) and convert between YAML and JSON. |
+| `validate_config.py` | Validate `option.yml` (with redacted `auth` and active download/directory shortcut summaries) and convert between YAML and JSON. |
 | `search_export.py` | Search by keyword/ranking/category and export to CSV or JSON (multi-page); `--tags` keeps only albums carrying every given tag, `--enrich` fills per-album stats. |
 | `album_info.py` | Query detailed metadata for one or many albums; print or export to JSON. |
 | `album_comments.py` | Fetch one page of album comments and recursive replies; print or export to JSON. |
@@ -326,7 +338,7 @@ The `scripts/` directory provides utility tools for common tasks. All tools supp
 | `delete_favorite_album.py` | Delete one favorite and print its structured result as JSON; failures exit non-zero. |
 | `download_covers.py` | Batch download album cover images to a custom output directory. |
 | `ranking_tracker.py` | Track day/week/month rankings over time; export snapshots with timestamps. |
-| `post_process.py` | Convert downloads to ZIP/PDF/LongImg, with optional encryption and `dir_rule` DSL; `--outdir` uses a safe file rule and missing deps are auto-installed (`--no-install-deps` to opt out). |
+| `post_process.py` | Convert downloads to ZIP/PDF/LongImg (with optional encryption and `dir_rule` DSL) or backfill chapter metadata (`--type metadata --targets ...`); `--outdir` uses a safe file rule and missing deps are auto-installed (`--no-install-deps` to opt out). |
 | `download_latest_apk.py` | Download the latest APK published by `hect0x7/JMComic-APK`; supports optional `output_dir`, `--force`, and `--json` (run `--help` for current usage). |
 
 ## Script Parameters ↔ MCP Tools Mapping
@@ -340,7 +352,7 @@ The following table clarifies how script CLI parameters map to MCP tools.
 | `comment_action.py` | `post_album_comment`, `delete_album_comment` | High | `post`, `delete` |
 | `account_activity.py` | Account activity tools above | High | See `references/scripts.md` for all nine commands. |
 | `search_export.py` | `search_album` / `browse_albums` | Partial | `--keyword` maps to `search_album`; `--ranking` / `--category` maps to `browse_albums`. Use `--year`, `--month` and `--order-by oldest` for search or `--sub-category` with `--category`. |
-| `post_process.py` | `post_process` | High | `--id`→`album_id`, `--type`→`process_type`, optional flags to `params`. `--dir-rule` + `--base-dir` map to `params.dir_rule`. |
+| `post_process.py` | `post_process` | High | `--id`→`album_id`, `--type`→`process_type`, optional flags to `params`. `--dir-rule` + `--base-dir` map to `params.dir_rule`; `--type metadata` uses `--targets` and rejects archive/path/delete/password flags. |
 | `album_info.py` | `get_album_detail` | Partial | Batch wrapper over repeated single-album calls; output format is script-defined. |
 | `album_comments.py` | `get_album_comments` | High | `--id` maps to `album_id`, `--page` maps to `page`, and the JSON response preserves the MCP result shape. |
 | `forum_comments.py` | `get_forum_comments` | High | `--page` maps to `page`, and each returned comment preserves its source `album_id`. |
@@ -372,6 +384,13 @@ The following table clarifies how script CLI parameters map to MCP tools.
 - **Configuration**: Default config is at `~/.jmcomic/option.yml`
 - **Next action**: After a successful manga download, offer to start the local reader for the returned
   `download_path`. Start it automatically only when the user also asked to open, read, or view the result.
+
+## Updates & Upgrades (On Demand)
+
+- **Do not** check for updates during routine search, browse, or download tasks.
+- Run `python scripts/doctor.py` **only** when the user explicitly asks to check or upgrade versions, or when API errors, domain/parsing failures, or missing documented features suggest the local installation is outdated.
+- Always obtain user confirmation before running `jmai update` (preview with `jmai update --dry-run` first if helpful) and before syncing local Skill files afterward.
+- After `jmai update`, confirm the new version is active with `jmai --version` (on Windows, `jmai update` finishes in the background after exit), then sync installed local Skill copies non-interactively with `jmai skills install --force -y` (defaults to all three supported platforms: Claude, Codex, and Gemini CLI; or specify `--platform <claude|codex|gemini>` or `<parent_dir>`).
 
 ## Troubleshooting
 
