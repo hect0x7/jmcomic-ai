@@ -16,8 +16,8 @@
 git clone https://github.com/hect0x7/jmcomic-ai.git
 cd jmcomic-ai
 
-# 2. 使用 uv 同步依赖 (创建虚拟环境并安装所有开发依赖)
-uv sync
+# 2. 使用 uv 同步依赖 (创建虚拟环境并安装开发及可选 MCP 依赖)
+uv sync --extra mcp
 
 # 3. 安装 pre-commit hooks (可选但推荐，用于自动执行代码规范检查)
 uv run pre-commit install
@@ -32,7 +32,7 @@ git clone --depth 1 https://github.com/hect0x7/JMComic-Crawler-Python.git refere
 - `src/jmcomic_ai`: 核心代码目录。
 - `reference/`: **开发参考源码库**。
     - **作用**：由于 `jmcomic` 上游库更新频繁且逻辑复杂，为了方便开发者在没有互联网或需要快速查阅底层实现时进行调试方案设计，项目包含了上游库的源码副本。
-    - **使用方式**：如果你在开发 MCP Tool 时不确定 `jmcomic` 某个实体的属性（如 `JmAlbumDetail` 有哪些字段），直接查阅 `reference/jmcomic_src/` 下的代码。
+    - **使用方式**：如果你在开发 CLI 命令或服务能力时不确定 `jmcomic` 某个实体的属性（如 `JmAlbumDetail` 有哪些字段），直接查阅 `reference/jmcomic_src/` 下的代码。
     - **注意**：此处代码**仅供参考**，修改它不会影响运行时行为（运行时使用的是 PyPI 依赖包）。
 - `tests/`: 测试用例，包含 MCP 协议集成测试。
 - `src/jmcomic_ai/skills/`: AI 技能手册与资源定义。
@@ -96,20 +96,23 @@ git clone --depth 1 https://github.com/hect0x7/JMComic-Crawler-Python.git refere
 
 ```bash
 # Linting
-uv run ruff check src/
+uv run ruff check src tests
 
-# Type checking
-uv run mypy src/
+# Type checking (带可选 MCP 依赖完整检查)
+uv run --extra mcp mypy src/
 ```
 
 ### 单元测试与集成测试
 
 ```bash
-# 运行所有验证测试
-uv run python -m unittest discover tests
+# 运行核心测试（不安装 [mcp] 可选依赖）
+uv run --no-extra mcp python -m unittest discover tests
 
-# 运行 MCP 集成测试 (会启动真实的 MCP Server 并模拟 Client 连接)
-uv run python tests/test_mcp_integration.py
+# 运行全量测试（包含 MCP 集成测试）
+uv run --extra mcp python -m unittest discover tests
+
+# 单独运行 MCP 集成测试 (会启动真实的 MCP Server 并模拟 Client 连接)
+uv run --extra mcp python tests/test_mcp_integration.py
 ```
 
 ## 构建与本地验证
@@ -193,9 +196,11 @@ jmai mcp --help
            "--directory",
            "/path/to/your/jmcomic-ai",
            "run",
+           "--extra",
+           "mcp",
            "jmai",
            "mcp",
-           "stdio" 
+           "stdio"
          ]
        }
      }
@@ -208,7 +213,7 @@ jmai mcp --help
 
    **其他客户端 (Cursor/Windsurf)**：
    推荐使用 SSE 模式进行热重载调试：
-   1. 在终端运行：`uv run jmai mcp sse --reload`
+   1. 在终端运行：`uv run --extra mcp jmai mcp sse --reload`
    2. 在编辑器中配置 Server URL：`http://127.0.0.1:8000/sse`
    如果是 Cursor 或其他支持 MCP 的编辑器，通常在设置界面添加类似的 `command` 和 `args` 即可。
 
@@ -220,9 +225,10 @@ jmai mcp --help
 
    ```bash
    uv lock
-   uv run python -m unittest discover tests
-   uv run ruff check src tests
-   uv run mypy src
+   uv run --no-extra mcp python -m unittest discover tests
+   uv run --extra mcp python -m unittest discover tests
+   uv run --extra mcp ruff check src tests
+   uv run --extra mcp mypy src
    uv run jmai --version
    uv build
    ```

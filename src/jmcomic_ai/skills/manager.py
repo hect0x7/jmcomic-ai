@@ -2,6 +2,20 @@ import os
 import shutil
 from pathlib import Path
 
+LEGACY_REMOVED_PATHS = ("scripts", "references/scripts.md", ".jmai-manifest.json")
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction) and isjunction(path):
+        return True
+    try:
+        return bool(getattr(os.lstat(path), "st_reparse_tag", 0))
+    except OSError:
+        return False
+
 
 class SkillManager:
     PLATFORM_RELATIVE_DIRS = {
@@ -52,8 +66,15 @@ class SkillManager:
     def _list_relative_files(self, base_dir: Path) -> list[str]:
         """List all files in base_dir relative to its parent"""
         parent_name = base_dir.name
-        # Note: SkillManager always assumes traversal is relative to skills_source_dir or equivalent structure
         return sorted([str(Path(parent_name) / rel_path) for rel_path in self._iter_relative_paths()])
+
+    def _remove_legacy_paths(self, skill_target_dir: Path) -> None:
+        for legacy in LEGACY_REMOVED_PATHS:
+            target = skill_target_dir / legacy
+            if _is_link_or_junction(target) or target.is_file():
+                target.unlink()
+            elif target.is_dir():
+                shutil.rmtree(target)
 
     def get_install_preview(self, target_dir: Path) -> dict:
         """Return preview info for installation"""
@@ -66,24 +87,38 @@ class SkillManager:
     def get_uninstall_preview(self, target_dir: Path) -> dict:
         """Return preview info for uninstallation"""
         skill_target_dir = self._get_skill_target_dir(target_dir)
-        is_symlink = skill_target_dir.is_symlink()
-        exists = is_symlink or skill_target_dir.exists()
+        is_link = _is_link_or_junction(skill_target_dir)
+        exists = is_link or skill_target_dir.exists()
+        link_target = None
+        if skill_target_dir.is_symlink():
+            try:
+                link_target = skill_target_dir.readlink()
+            except OSError:
+                link_target = None
         return {
             "target_dir": target_dir,
             "skill_target_dir": skill_target_dir,
             "exists": exists,
-            "is_symlink": is_symlink,
-            "link_target": skill_target_dir.readlink() if is_symlink else None,
-            "files": self._list_removable_files(skill_target_dir) if exists and not is_symlink else [],
+            "is_symlink": is_link,
+            "link_target": link_target,
+            "files": self._list_removable_files(skill_target_dir) if exists and not is_link else [],
         }
 
     def _list_removable_files(self, skill_target_dir: Path) -> list[str]:
-        """List files in skill_target_dir that also exist in skills_source_dir"""
+        """List files in skill_target_dir tracked by current source or legacy layout."""
         parent_name = skill_target_dir.name
-        results = []
+        results: set[str] = set()
         for rel_path in self._iter_relative_paths():
             if (skill_target_dir / rel_path).exists():
-                results.append(str(Path(parent_name) / rel_path))
+                results.add(str(Path(parent_name) / rel_path))
+        for legacy in LEGACY_REMOVED_PATHS:
+            legacy_path = skill_target_dir / legacy
+            if legacy_path.is_file():
+                results.add(str(Path(parent_name) / legacy))
+            elif legacy_path.is_dir() and not _is_link_or_junction(legacy_path):
+                for sub in legacy_path.rglob("*"):
+                    if sub.is_file() and not sub.name.endswith(".pyc"):
+                        results.add(str(Path(parent_name) / sub.relative_to(skill_target_dir)))
         return sorted(results)
 
     def has_conflicts(self, target_dir: Path) -> bool:
@@ -92,15 +127,9 @@ class SkillManager:
         if not skill_target_dir.exists():
             return False
 
-        for root, _, files in os.walk(self.skills_source_dir):
-            rel_root = Path(root).relative_to(self.skills_source_dir)
-            target_root = skill_target_dir / rel_root
-
-            for file in files:
-                if file.startswith("__") or file.endswith(".pyc"):
-                    continue
-                if (target_root / file).exists():
-                    return True
+        for rel_path in self._iter_relative_paths():
+            if (skill_target_dir / rel_path).exists():
+                return True
         return False
 
     def install(self, target_dir: Path, overwrite: bool = False):
@@ -109,67 +138,56 @@ class SkillManager:
             raise FileNotFoundError(f"Source skills directory not found: {self.skills_source_dir}")
 
         skill_target_dir = self._get_skill_target_dir(target_dir)
+        if _is_link_or_junction(skill_target_dir):
+            print(f"Skipped externally managed skill symlink: {skill_target_dir}. Remove it manually if intended.")
+            return
+
         if not skill_target_dir.exists():
             skill_target_dir.mkdir(parents=True, exist_ok=True)
 
-        for root, dirs, files in os.walk(self.skills_source_dir):
-            rel_root = Path(root).relative_to(self.skills_source_dir)
-            target_root = skill_target_dir / rel_root
+        current_rel_paths = self._iter_relative_paths()
+        if overwrite:
+            # Clean up removed legacy files (e.g. v0.1.x scripts/ & references/scripts.md)
+            self._remove_legacy_paths(skill_target_dir)
 
-            if not target_root.exists():
-                target_root.mkdir(parents=True, exist_ok=True)
+        for rel_path in current_rel_paths:
+            src_file = self.skills_source_dir / rel_path
+            dst_file = skill_target_dir / rel_path
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
 
-            for file in files:
-                if file.startswith("__") or file.endswith(".pyc"):
-                    continue
+            if dst_file.exists() and not overwrite:
+                print(f"Skipping {dst_file} (exists)")
+                continue
 
-                src_file = Path(root) / file
-                dst_file = target_root / file
-
-                if dst_file.exists() and not overwrite:
-                    print(f"Skipping {dst_file} (exists)")
-                    continue
-
-                shutil.copy2(src_file, dst_file)
+            shutil.copy2(src_file, dst_file)
 
     def uninstall(self, target_dir: Path) -> bool:
         """Uninstall skills from target directory. Returns True if subdirectory was found and processed."""
         skill_target_dir = self._get_skill_target_dir(target_dir)
-        if skill_target_dir.is_symlink():
+        if _is_link_or_junction(skill_target_dir):
             print(f"Skipped externally managed skill symlink: {skill_target_dir}. Remove it manually if intended.")
             return False
 
         if not skill_target_dir.exists():
             return False
 
-        for root, dirs, files in os.walk(self.skills_source_dir, topdown=False):
-            rel_root = Path(root).relative_to(self.skills_source_dir)
-            target_root = skill_target_dir / rel_root
+        # Clean up removed legacy directories/files from older versions first.
+        self._remove_legacy_paths(skill_target_dir)
 
-            # Delete files
-            for file in files:
-                if file.startswith("__") or file.endswith(".pyc"):
-                    continue
+        for rel_path in sorted(self._iter_relative_paths(), reverse=True):
+            dst_file = skill_target_dir / rel_path
+            if dst_file.is_file():
+                os.remove(dst_file)
+                print(f"Removed: {dst_file}")
 
-                dst_file = target_root / file
-                if dst_file.exists():
-                    os.remove(dst_file)
-                    print(f"Removed: {dst_file}")
-
-            # Try to remove empty dirs
-            if target_root.exists() and not any(target_root.iterdir()):
+        # Remove now-empty subdirectories bottom-up.
+        for root, _, _ in os.walk(skill_target_dir, topdown=False):
+            current = Path(root)
+            if current.exists() and not any(current.iterdir()):
                 try:
-                    os.rmdir(target_root)
-                    print(f"Removed empty dir: {target_root}")
+                    current.rmdir()
+                    print(f"Removed empty dir: {current}")
                 except OSError:
                     pass
-
-        # Finally try to remove the skill_target_dir itself if empty
-        if skill_target_dir.exists() and not any(skill_target_dir.iterdir()):
-            try:
-                os.rmdir(skill_target_dir)
-                print(f"Removed empty skill dir: {skill_target_dir}")
-            except OSError:
-                pass
 
         return True

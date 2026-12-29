@@ -14,7 +14,7 @@ category_page = browse_albums(category="doujin", sub_category="CG")
 After login, use `get_favorite_folders()` to find the destination ID. Use
 `add_favorite_album(album_id, folder_id)` for a new favorite and `move_favorite_album(album_id, folder_id)`
 for an existing one. Use `daily_checkin(date="2026-12-01")` for a requested API make-up date.
-Keep `user_id` and `jwt_token` in memory. Use the environment configuration below for later sessions.
+After login (`jmai auth login`), session state (`cookies`, `user_id`, `jwt_token`) is persisted directly in `option.yml`'s top-level `auth` and reused across `jmai`, `jmcomic`, and `jmv`. Pass `--save-auth env` to also persist `${JM_USERNAME}`/`${JM_PASSWORD}` placeholders alongside the session, or configure `auth` manually below.
 
 ## Minimal Configuration
 

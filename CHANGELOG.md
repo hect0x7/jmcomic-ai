@@ -4,6 +4,20 @@
 
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **完善 `jmai` 命令行工具**：新增 `jmai search`、`jmai browse`、`jmai detail`、`jmai export`（支持 `pdf`/`img2pdf`/`zip`/`long_img`/`metadata`）、`jmai auth (login|status|logout)`、`jmai option (schema|validate)`、`jmai doctor`（含 `--domains` 与 `--check-updates`）与 `jmai apk`，统一支持 `--json`、语义退出码（`0`/`1`/`2`）、`--fields`/`--limit`/`--output` 裁剪导出，以及删除、发评等写操作的 `--yes` 确认保护。
+- **能力列表查询与通用调用命令**：新增 `capabilities.py`（纯标准库生成 JSON Schema，不依赖 `pydantic`/`mcp`），提供 `jmai tools list|describe --json` 与 `jmai call <name> --args/--args-file` 覆盖全部 42 项能力，并对仅限后台任务或常驻会话的方法（`start_download`、`retry_download`、`login`）给出对应 CLI 命令提示。
+- **MCP `--toolsets` 分组裁剪与工具标注**：`jmai mcp` 新增 `--toolsets`（支持 `all`、`core`、`discovery`、`favorites`、`comments`、`account` 及 `JM_MCP_TOOLSETS` 环境变量，默认 `all` 保兼容），并自动透传 MCP `readOnlyHint`/`destructiveHint` 标注。
+- **`option.yml` 登录态保存（`option.auth`）**：`jmai auth login` 将最新会话态（`cookies`、`user_id`、`jwt_token`）原子合并写入 `option.yml` 顶层 `auth`（保留同账号已有凭据），与上游 `jmcomic`/`jmv` 无缝共享；`--save-auth env|password` 同时保存凭据与新会话态；输出默认展示完整字段，加 `--redact` 可隐藏敏感字段。
+
+### Changed
+- **BREAKING — `mcp` 与 `watchdog` 移入可选依赖 `jmcomic-ai[mcp]`**：默认安装仅依赖 `jmcomic` 与 `typer`；`core.py` 与 `downloads.py` 剥离 `mcp.Context` 改为同步 `ProgressSink` 协议。未安装 `[mcp]` 时运行 `jmai mcp` 以退出码 `2` 输出对应安装器的安装命令；`jmai update` 自动检测已装 `mcp` 并在升级时保留 `[mcp]` extra。
+- **BREAKING — Skill 统一改为调用 `jmai` CLI**：移除旧版 `skills/jmcomic/scripts/` 下的独立脚本与 `references/scripts.md`，全部能力统一通过 `jmai` 命令调用；重组 `SKILL.md` 与 `references/account_and_social.md`，减少默认上下文占用。
+- **`SkillManager` 升级与清理加固**：在 `jmai skills install --force`（`-f`）与 `uninstall` 时自动清理旧版残留的 `scripts/` 与 `references/scripts.md`，并识别跳过外部管理的目录软链与 Windows junction，防止误删或穿透写入。
+- **`update_option` 原子写盘与 `auth` 保留**：改用临时文件 + `os.replace` 原子写回 `option.yml`；修改非 `auth` 配置时保留已持久化的 `user_id`/`jwt_token`/`cookies`，切换账号或凭据时自动清除旧会话字段防串号。
+
 ## [0.1.14] - 2026-12-23
 
 ### Added

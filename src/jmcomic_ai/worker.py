@@ -14,6 +14,7 @@ async def execute(store: TaskStore, task_id: str) -> dict[str, Any]:
     request = json.loads(store.path(task_id, ".request.json").read_text(encoding="utf-8"))
     lease = store.acquire(task_id)
     state = store.read(task_id)
+    service: JmcomicService | None = None
     try:
         if request.get("owner_nonce") != state.get("owner_nonce"):
             raise ValueError("Task request identity does not match report")
@@ -43,7 +44,7 @@ async def execute(store: TaskStore, task_id: str) -> dict[str, Any]:
     except Exception as error:
         # If the managed runner has started, its lease/report remain exclusively
         # owned by that runner. Initialization failures are still ours to publish.
-        if "service" in locals() and task_id in service._downloads.runners:
+        if service is not None and task_id in service._downloads.runners:
             await service._downloads.wait(task_id)
             return service._downloads.get(task_id)
         state.update(status="failed", error=str(error), finished_at=utc_now())
@@ -51,6 +52,8 @@ async def execute(store: TaskStore, task_id: str) -> dict[str, Any]:
         return state
     finally:
         lease.close()
+        if service is not None:
+            service.close()
 
 
 def main() -> None:

@@ -182,12 +182,13 @@ client:
 
 ## auth
 
-Top-level account authentication uses `option v2.1`. API login supplies runtime `auth.user_id`,
-`auth.cookies` and, when issued, `auth.jwt_token`. The upstream client sends the JWT as a Bearer
-credential for the matching session. Explicit MCP login survives unrelated option updates.
-Updating `auth` clears that session. Task snapshots hold their own in-memory copy.
-`update_option` omits user ID and JWT and preserves explicitly configured cookies and placeholders.
-On `AuthExpiredException`, log in again or refresh the configured cookie before retrying.
+Top-level account authentication uses `option v2.1`. `jmai auth login` persists `auth.username`,
+`auth.cookies`, `auth.user_id`, and `auth.jwt_token` directly into `option.yml`, so `jmai`,
+`jmcomic`, and `jmv` share one login state without re-authenticating on every CLI command.
+`update_option` preserves persisted `auth` fields and `${ENV_VAR}` placeholders when updating
+unrelated settings, and clears stale session fields automatically when switching accounts or credentials.
+In-memory MCP `login()` sessions are not implicitly written to disk on unrelated `update_option` calls.
+On `AuthExpiredException`, run `jmai auth login` again or refresh configured cookies before retrying.
 
 ### Fields
 

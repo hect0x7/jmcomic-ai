@@ -108,13 +108,6 @@ ordinary runtime logs are file-only. JMComic AI automatically suppresses `downlo
 output and task logs isolated, while preserving the setting on disk for shared use with the
 interactive `jmcomic` CLI; use task progress or MCP notifications instead.
 
-## Script entrypoints
-
-`batch_download.py` fixes album mode and `download_photo.py` fixes chapter mode. Both support
-`--ids` / `--file`, `--option`, worker limits, exports, plan/details, background, task directory and
-JSON flags. They do not accept `--kind` or `--retry`; use `jmai task` for task control.
-See [scripts.md](scripts.md) for invoking the scripts with the package's Python environment.
-
 ## MCP tools
 
 In an MCP client, use the registered tools instead of starting CLI commands for the same work:

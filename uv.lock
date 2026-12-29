@@ -357,8 +357,12 @@ name = "jmcomic-ai"
 source = { editable = "." }
 dependencies = [
     { name = "jmcomic" },
-    { name = "mcp" },
     { name = "typer" },
+]
+
+[package.optional-dependencies]
+mcp = [
+    { name = "mcp" },
     { name = "watchdog" },
 ]
 
@@ -372,10 +376,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "jmcomic", specifier = ">=2.7.17" },
-    { name = "mcp" },
+    { name = "mcp", marker = "extra == 'mcp'" },
     { name = "typer" },
-    { name = "watchdog", specifier = ">=6.0.0" },
+    { name = "watchdog", marker = "extra == 'mcp'", specifier = ">=6.0.0" },
 ]
+provides-extras = ["mcp"]
 
 [package.metadata.requires-dev]
 dev = [

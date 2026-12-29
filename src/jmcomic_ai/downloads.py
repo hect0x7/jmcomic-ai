@@ -125,7 +125,7 @@ class DownloadTasks:
     def start(
         self,
         plan: dict[str, Any],
-        ctx: Any = None,
+        progress: Any = None,
         *,
         task_id: str | None = None,
         lease: TaskLease | None = None,
@@ -193,7 +193,7 @@ class DownloadTasks:
             if self.store.cancel_requested(task_id, state["owner_nonce"]):
                 self.controls[task_id].cancel("Cancelled by external request before startup")
                 state["status"] = "cancelling"
-            self.runners[task_id] = asyncio.create_task(self._run(state, option, ctx))
+            self.runners[task_id] = asyncio.create_task(self._run(state, option, progress))
         except BaseException as error:
             state.update(
                 status="cancelled" if isinstance(error, DownloadCancelledException) else "failed",
@@ -228,6 +228,14 @@ class DownloadTasks:
         with self.lock:
             snapshot = copy.deepcopy(state)
             self.store.save(snapshot)
+
+    def _try_save(self, state: dict[str, Any]) -> None:
+        try:
+            self._save(state)
+        except OSError as error:
+            with self.lock:
+                state["report_error"] = str(error)
+            self.service.logger.warning("Task report update failed: %s", state.get("task_id"))
 
     def get(self, task_id: str) -> dict[str, Any]:
         with self.lock:
@@ -268,10 +276,10 @@ class DownloadTasks:
             raise
         return self.get(task_id)
 
-    async def _run(self, state: dict[str, Any], option: Any, ctx: Any) -> None:
+    async def _run(self, state: dict[str, Any], option: Any, progress: Any) -> None:
         task_id = state["task_id"]
         loop = asyncio.get_running_loop()
-        worker = loop.run_in_executor(None, copy_context().run, self._blocking, state, option, ctx, loop)
+        worker = loop.run_in_executor(None, copy_context().run, self._blocking, state, option, progress)
         outcome: str | None = None
         try:
             while not worker.done():
@@ -313,12 +321,12 @@ class DownloadTasks:
                 finally:
                     self.leases.pop(task_id).close()
 
-    def _blocking(self, state: dict[str, Any], option: Any, ctx: Any, loop: Any) -> str:
+    def _blocking(self, state: dict[str, Any], option: Any, progress: Any) -> str:
         from jmcomic_ai.core import _build_progress_downloaders, _serialize_download_result
 
         plan = state["plan"]
         control = self.controls[state["task_id"]]
-        album_factory, photo_factory = _build_progress_downloaders(ctx, loop, self.service.logger, threading)
+        album_factory, photo_factory = _build_progress_downloaders(progress, self.service.logger, threading)
         factory = album_factory if plan["kind"] == "album" else photo_factory
         manager = self
 
@@ -389,6 +397,7 @@ class DownloadTasks:
                                 }
                                 state["items"] = [completed[jmid] for jmid in plan["ids"] if jmid in completed]
                                 state["unfinished_ids"] = [jmid for jmid in plan["ids"] if jmid not in completed]
+                            self._try_save(state)
                             return item
                         except DownloadCancelledException:
                             # Cooperative cancellation is unfinished work, never an item failure.
@@ -399,6 +408,7 @@ class DownloadTasks:
                             with self.lock:
                                 failed[str(jm_id)] = error
                                 state["progress"][jm_id].update(status="failed", error=str(error))
+                            self._try_save(state)
                             raise
 
                     try:

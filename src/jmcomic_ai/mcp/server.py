@@ -1,83 +1,129 @@
+import asyncio
 import inspect
+import logging
 from collections.abc import Callable
 from functools import wraps
+from pathlib import Path
 from typing import Any, Literal, cast
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import ToolAnnotations
 
+from jmcomic_ai.capabilities import select_capabilities
 from jmcomic_ai.core import JmcomicService
 
 
-def _is_public_method(name: str, method: Any) -> bool:
-    """判断是否为需要暴露的公共方法"""
-    # 排除私有方法、内部方法和特殊方法
-    if name.startswith("_"):
-        return False
+class _McpProgressSink:
+    """Thread-safe synchronous ProgressSink adapter forwarding events to FastMCP Context."""
 
-    # 排除非方法
-    if not callable(method):
-        return False
+    def __init__(self, ctx: Context | None, loop: asyncio.AbstractEventLoop, logger: logging.Logger) -> None:
+        self._ctx = ctx
+        self._loop = loop
+        self._logger = logger
 
-    # 排除注释里有约定非工具的方法
-    if method.__doc__ and "[not a tool]" in method.__doc__:
-        return False
+    def _schedule(self, coro_factory: Callable[[], Any], prefix: str) -> None:
+        if self._ctx is None:
+            return
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro_factory(), self._loop)
 
-    return True
+            def _on_done(done_future: Any) -> None:
+                try:
+                    done_future.result()
+                except Exception as exc:
+                    self._logger.warning("%s: %s", prefix, exc)
+
+            future.add_done_callback(_on_done)
+        except Exception as exc:
+            self._logger.warning("%s: %s", prefix, exc)
+
+    def info(self, message: str) -> None:
+        if self._ctx is not None:
+            ctx = self._ctx
+            self._schedule(lambda: ctx.info(message), "Failed to send info to MCP context")
+
+    def report_progress(self, progress: int, total: int) -> None:
+        if self._ctx is not None and hasattr(self._ctx, "report_progress") and total > 0:
+            ctx = self._ctx
+            self._schedule(lambda: ctx.report_progress(progress, total), "Failed to report progress to MCP context")
 
 
-def _create_tool_wrapper(method_name: str, method: Callable) -> Callable:
-    """为 service 方法创建一个 tool 包装器"""
+def _create_tool_wrapper(method_name: str, method: Callable[..., Any], logger: logging.Logger) -> Callable[..., Any]:
+    """Create a FastMCP tool wrapper, translating `progress` to injected `ctx: Context | None`."""
+    orig_sig = inspect.signature(method)
+    has_progress = "progress" in orig_sig.parameters
 
     if inspect.iscoroutinefunction(method):
+        if has_progress:
 
-        @wraps(method)
-        async def async_wrapper(*args, **kwargs):
-            return await method(*args, **kwargs)
+            @wraps(method)
+            async def async_progress_wrapper(*args: Any, ctx: Context | None = None, **kwargs: Any) -> Any:
+                sink = _McpProgressSink(ctx, asyncio.get_running_loop(), logger) if ctx is not None else None
+                return await method(*args, progress=sink, **kwargs)
 
-        wrapper = async_wrapper
+            wrapper: Callable[..., Any] = async_progress_wrapper
+        else:
+
+            @wraps(method)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                return await method(*args, **kwargs)
+
+            wrapper = async_wrapper
     else:
 
         @wraps(method)
-        def sync_wrapper(*args, **kwargs):
+        def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             return method(*args, **kwargs)
 
         wrapper = sync_wrapper
 
-    # 保留原方法的签名和文档
     wrapper.__name__ = method_name
     wrapper.__doc__ = method.__doc__
-    wrapper.__annotations__ = method.__annotations__
-    wrapper.__signature__ = inspect.signature(method)  # type: ignore
 
+    annotations = dict(getattr(method, "__annotations__", {}))
+    if has_progress:
+        new_params = []
+        for param_name, param in orig_sig.parameters.items():
+            if param_name == "progress":
+                new_params.append(
+                    inspect.Parameter(
+                        "ctx",
+                        kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        default=None,
+                        annotation=Context | None,
+                    )
+                )
+            else:
+                new_params.append(param)
+        annotations.pop("progress", None)
+        annotations["ctx"] = Context | None
+        wrapper.__signature__ = orig_sig.replace(parameters=new_params)  # type: ignore[attr-defined]
+    else:
+        wrapper.__signature__ = orig_sig  # type: ignore[attr-defined]
+    wrapper.__annotations__ = annotations
     return wrapper
 
 
-def _register_service_tools(mcp_server: FastMCP, service: JmcomicService):
-    """动态注册 service 的所有公共方法为 MCP tools"""
-
-    # 获取 JmcomicService 类的所有方法
-    # Inspect the class first: inspecting an instance evaluates properties and can
-    # initialize network clients before the first tool call.
-    for name, _ in inspect.getmembers(type(service), predicate=inspect.isfunction):
-        method = getattr(service, name)
-        # 只处理公共业务方法
-        if not _is_public_method(name, method):
-            continue
-
-        # 创建绑定到 service 实例的包装器
-        # 注意：method 已经是绑定方法，直接使用即可
-        tool_func = _create_tool_wrapper(name, method)
-
-        # 注册为 MCP tool
-        mcp_server.tool()(tool_func)
-
-        service.logger.info(f"Registered tool: {name}")
+def _register_service_tools(
+    mcp_server: FastMCP,
+    service: JmcomicService,
+    toolsets: str | list[str] | None = None,
+) -> None:
+    """Register selected JmcomicService capabilities as MCP tools with annotations."""
+    selected_specs = select_capabilities(toolsets)
+    for spec in selected_specs:
+        method = getattr(service, spec.name)
+        tool_func = _create_tool_wrapper(spec.name, method, service.logger)
+        annotations = ToolAnnotations(
+            readOnlyHint=spec.read_only,
+            destructiveHint=spec.destructive,
+        )
+        mcp_server.tool(annotations=annotations)(tool_func)
+        service.logger.info("Registered tool: %s (toolset=%s)", spec.name, spec.toolset)
 
 
-def _register_resources(mcp_server: FastMCP, service: JmcomicService):
-    """注册 MCP Resources，让 AI 可以查阅配置文档"""
-    from pathlib import Path
-
+def _register_resources(mcp_server: FastMCP, service: JmcomicService) -> None:
+    """Register MCP Resources for option schema, reference docs, and skill guide."""
     skills_dir = Path(__file__).parent.parent / "skills" / "jmcomic"
 
     @mcp_server.resource("jmcomic://option/schema")
@@ -107,33 +153,41 @@ def _register_resources(mcp_server: FastMCP, service: JmcomicService):
     service.logger.info("Registered 3 MCP resources")
 
 
-def run_server(transport: str, service: JmcomicService, host: str = "127.0.0.1", port: int = 8000):
-    """启动 MCP 服务器，自动注册 service 的所有公共方法为 tools"""
-
+def create_mcp_server(
+    service: JmcomicService,
+    *,
+    toolsets: str | list[str] | None = None,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+) -> FastMCP:
+    """Build and configure a FastMCP server instance without running its event loop."""
     mcp_server = FastMCP("jmcomic-ai")
-
-    # 动态注册所有 service 方法为 tools
-    _register_service_tools(mcp_server, service)
-
-    # 注册 MCP Resources
+    _register_service_tools(mcp_server, service, toolsets=toolsets)
     _register_resources(mcp_server, service)
+    mcp_server.settings.host = host
+    mcp_server.settings.port = port
+    return mcp_server
 
-    # 映射 transport 参数
-    # CLI 使用简短的 "stdio"/"sse"/"http"，FastMCP 需要完整的 "stdio"/"streamable-http"
+
+def run_server(
+    transport: str,
+    service: JmcomicService,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    toolsets: str | list[str] | None = None,
+) -> None:
+    """Start the MCP server exposing selected service toolsets (default: all)."""
     transport_map = {
         "stdio": "stdio",
         "sse": "sse",
         "http": "streamable-http",
     }
-
     mapped_transport = transport_map.get(transport)
     if not mapped_transport:
         raise ValueError(f"Unsupported transport: {transport}. Use {list(transport_map.keys())}")
 
-    # stdio 传输不需要 host/port 配置
-    if mapped_transport != "stdio":
-        mcp_server.settings.host = host
-        mcp_server.settings.port = port
-
-    # 启动服务器
+    mcp_server = create_mcp_server(service, toolsets=toolsets, host=host, port=port)
     mcp_server.run(transport=cast(Literal["stdio", "sse", "streamable-http"], mapped_transport))
+
+
+__all__ = ["create_mcp_server", "run_server"]

@@ -23,6 +23,7 @@ class TestUpdateStrategy(unittest.TestCase):
             tool_dir = Path(temp_dir)
             with (
                 patch.object(updater, "get_installation_source", return_value="registry"),
+                patch.object(updater, "_has_mcp_installed", return_value=False),
                 patch.object(updater.shutil, "which", return_value="uv"),
                 patch.object(updater, "_get_uv_tool_dir", return_value=tool_dir),
                 patch.object(updater, "get_installer", return_value="uv"),
@@ -32,6 +33,22 @@ class TestUpdateStrategy(unittest.TestCase):
 
         self.assertEqual("uv tool", strategy.name)
         self.assertEqual(("uv", "tool", "upgrade", "jmcomic-ai", "--no-config"), strategy.command)
+
+    def test_selects_uv_tool_upgrade_preserves_mcp_extra(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            tool_dir = Path(temp_dir)
+            with (
+                patch.object(updater, "get_installation_source", return_value="registry"),
+                patch.object(updater, "_has_mcp_installed", return_value=True),
+                patch.object(updater.shutil, "which", return_value="uv"),
+                patch.object(updater, "_get_uv_tool_dir", return_value=tool_dir),
+                patch.object(updater, "get_installer", return_value="uv"),
+                patch.object(updater.sys, "prefix", str(tool_dir / "jmcomic-ai")),
+            ):
+                strategy = updater.detect_update_strategy()
+
+        self.assertEqual("uv tool", strategy.name)
+        self.assertEqual(("uv", "tool", "install", "--upgrade", "jmcomic-ai[mcp]", "--no-config"), strategy.command)
 
     def test_selects_current_python_pip(self):
         with (

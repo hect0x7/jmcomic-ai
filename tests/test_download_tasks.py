@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import importlib.util
 import io
 import json
 import logging
@@ -356,6 +357,29 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([], writes)
         self.assertEqual("cancelled", self.service.cancel_download(initial["task_id"])["status"])
 
+    async def test_item_completion_persists_report_immediately_without_heartbeat(self):
+        started = threading.Event()
+
+        def download(_option, jm_id, **kwargs):
+            if jm_id == "1":
+                return self.result(jm_id)
+            started.set()
+            while not JTC.is_cancelled():
+                time.sleep(0.005)
+            JTC.raise_if_cancelled()
+
+        with (
+            patch.object(self.service._downloads, "_poll_control", return_value=None),
+            patch.object(JmOption, "download_album", download),
+        ):
+            initial = await self.service.start_download(["1", "2"], album_workers=1)
+            self.assertTrue(await asyncio.to_thread(started.wait, 3))
+            persisted = self.service._downloads.store.read(initial["task_id"])
+            self.assertEqual(["1"], [item["id"] for item in persisted["items"]])
+            self.assertEqual(["2"], persisted["unfinished_ids"])
+            self.service.cancel_download(initial["task_id"])
+            await self.service._downloads.wait(initial["task_id"])
+
     async def _assert_failures_survive_cancellation(self, *, missing_export):
         started = threading.Event()
 
@@ -522,10 +546,7 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["cancelled", "cancelled"], json.loads(result.stdout))
 
     async def test_cli_cancelled_json_and_offline_service_registration(self):
-        from mcp.server.fastmcp import FastMCP
-
         from jmcomic_ai.download_cli import run_download
-        from jmcomic_ai.mcp.server import _register_service_tools
 
         cancelled = asyncio.CancelledError()
         cancelled.download_result = {"status": "cancelled", "task_id": "example"}
@@ -534,11 +555,19 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
         with contextlib.redirect_stdout(output), self.assertRaises(asyncio.CancelledError):
             await run_download(service, SimpleNamespace(json=True), ["1"], "album")
         self.assertEqual("cancelled", json.loads(output.getvalue())["status"])
-        with patch.object(JmOption, "build_jm_client", side_effect=AssertionError("No client during offline work")):
-            service = JmcomicService(str(self.root / "offline.yml"), log_path=str(self.root / "offline.log"))
-            _register_service_tools(FastMCP("offline-test"), service)
+        with (
+            patch.object(JmOption, "build_jm_client", side_effect=AssertionError("No client during offline work")),
+            JmcomicService(str(self.root / "offline.yml"), log_path=str(self.root / "offline.log")) as service,
+        ):
+            if importlib.util.find_spec("mcp") is not None:
+                from mcp.server.fastmcp import FastMCP
+
+                from jmcomic_ai.mcp.server import _register_service_tools
+
+                _register_service_tools(FastMCP("offline-test"), service)
             self.assertEqual("success", (await service.plan_download(["1"]))["status"])
 
+    @unittest.skipUnless(importlib.util.find_spec("mcp") is not None, "Optional [mcp] extra not installed")
     async def test_new_tools_over_real_stdio(self):
         from datetime import timedelta
 
@@ -605,6 +634,7 @@ class TestDownloadTasks(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("cancelled", final["status"])
                 self.assertEqual(["9"], final["unfinished_ids"])
 
+    @unittest.skipUnless(importlib.util.find_spec("mcp") is not None, "Optional [mcp] extra not installed")
     async def test_stdio_cancel_stops_writes_and_retry_executes_only_unfinished(self):
         from datetime import timedelta
 

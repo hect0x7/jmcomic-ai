@@ -54,12 +54,13 @@ class TestSkillPlatformCli(unittest.TestCase):
 
             self.assertEqual(0, install_result.exit_code, install_result.output)
             for target_dir in SkillManager.get_platform_target_dirs("all", home_dir).values():
-                self.assertTrue((target_dir / "jmcomic" / "SKILL.md").is_file())
-            self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "album_comments.py").is_file())
-            self.assertTrue((home_dir / ".claude" / "skills" / "jmcomic" / "scripts" / "forum_comments.py").is_file())
-            scripts = home_dir / ".claude" / "skills" / "jmcomic" / "scripts"
-            for name in ("daily_checkin", "account_activity", "comment_action", "discovery", "manage_favorite_folder"):
-                self.assertTrue((scripts / f"{name}.py").is_file())
+                skill_dir = target_dir / "jmcomic"
+                self.assertTrue((skill_dir / "SKILL.md").is_file())
+                self.assertTrue((skill_dir / "assets" / "option_schema.json").is_file())
+                self.assertTrue((skill_dir / "references" / "account_and_social.md").is_file())
+                self.assertFalse((skill_dir / ".jmai-manifest.json").exists())
+                self.assertFalse((skill_dir / "scripts").exists())
+                self.assertFalse((skill_dir / "references" / "scripts.md").exists())
 
             with patch("pathlib.Path.home", return_value=home_dir):
                 uninstall_result = self.runner.invoke(app, ["skills", "uninstall", "--yes"])
@@ -185,6 +186,25 @@ class TestSkillManagerSafety(unittest.TestCase):
             self.assertTrue(source_file.is_file())
             self.assertEqual("source content", source_file.read_text(encoding="utf-8"))
 
+    def test_installing_with_overwrite_preserves_symlink(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            source_dir = temp_path / "source" / "jmcomic"
+            source_dir.mkdir(parents=True)
+            source_file = source_dir / "SKILL.md"
+            source_file.write_text("custom local skill", encoding="utf-8")
+
+            target_dir = temp_path / "target"
+            target_dir.mkdir()
+            skill_link = target_dir / "jmcomic"
+            self._create_symlink_or_skip(skill_link, source_dir)
+
+            manager = SkillManager()
+            manager.install(target_dir, overwrite=True)
+
+            self.assertTrue(skill_link.is_symlink())
+            self.assertEqual("custom local skill", source_file.read_text(encoding="utf-8"))
+
     def test_cli_warns_and_skips_symlink(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -207,6 +227,26 @@ class TestSkillManagerSafety(unittest.TestCase):
             self.assertIn("Skipped externally managed skill symlink", result.output)
             self.assertTrue(skill_link.is_symlink())
             self.assertTrue(source_file.is_file())
+
+    def test_overwrite_and_uninstall_clean_legacy_scripts_and_scripts_md(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir)
+            legacy_skill = target / "jmcomic"
+            (legacy_skill / "scripts" / "__pycache__").mkdir(parents=True)
+            (legacy_skill / "references").mkdir(parents=True)
+            (legacy_skill / "scripts" / "login.py").write_text("# legacy", encoding="utf-8")
+            (legacy_skill / "scripts" / "__pycache__" / "login.cpython-310.pyc").write_bytes(b"pyc")
+            (legacy_skill / "references" / "scripts.md").write_text("# legacy", encoding="utf-8")
+
+            manager = SkillManager()
+            manager.install(target, overwrite=True)
+
+            self.assertFalse((legacy_skill / "scripts").exists())
+            self.assertFalse((legacy_skill / "references" / "scripts.md").exists())
+            self.assertTrue((legacy_skill / "SKILL.md").is_file())
+
+            self.assertTrue(manager.uninstall(target))
+            self.assertFalse(legacy_skill.exists())
 
 
 if __name__ == "__main__":

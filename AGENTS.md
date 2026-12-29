@@ -5,15 +5,17 @@ This document provides instructions and best practices for AI Agents (like Antig
 ## 🎯 Core Philosophy
 
 The mission of this project is to **transform the JMComic crawler into an AI-native cognitive asset**.
-- **Tools over Scripts**: Don't just write scripts; build robust MCP tools that agents can use to reason and act.
+- **Single Capability Registry**: Keep business logic transport-agnostic in `JmcomicService`, register every exposed capability once in `capabilities.py`, and project it consistently to `jmai` CLI and optional MCP.
 - **Documentation as Code**: Documentation (like `SKILL.md`) is the "brain" of the agent. It must be kept in sync with the implementation.
-- **Self-Introspection**: The project should expose its own schema and reference through MCP Resources.
+- **Self-Introspection**: Expose option schemas and capability schemas at runtime (`jmai option schema`, `jmai tools describe`, and optional MCP Resources).
 
 ## 🏗️ Architecture for Agents
 
-- **`src/jmcomic_ai/core.py`**: The "Brain". All business logic and tool implementations reside here in `JmcomicService`.
-- **`src/jmcomic_ai/mcp/server.py`**: The "Interface". Uses `FastMCP` to dynamically register methods from `JmcomicService` as MCP tools.
-- **`src/jmcomic_ai/skills/manager.py`**: The "Distributor". Owns platform-specific Agent Skills installation paths and safe install/uninstall behavior.
+- **`src/jmcomic_ai/core.py`**: The "Brain". All business logic and capability implementations reside here in `JmcomicService` (transport-agnostic; zero `mcp` dependency, uses synchronous `ProgressSink`).
+- **`src/jmcomic_ai/capabilities.py`**: The "Registry". Single source of truth for all 42 capabilities (`toolset`, `read_only`, `destructive`, `cli_mode`, pure-stdlib JSON Schema, and unified `is_error_result`).
+- **`src/jmcomic_ai/cli.py`** & **`src/jmcomic_ai/ops.py`**: Primary `jmai` CLI commands (`jmai search/browse/detail/download/task/export/auth/option/doctor/apk/tools/call`).
+- **`src/jmcomic_ai/mcp/server.py`**: Optional MCP adapter (`jmcomic-ai[mcp]`), registering selected toolsets from `capabilities.py` via `FastMCP`.
+- **`src/jmcomic_ai/skills/manager.py`**: The "Distributor". Owns platform-specific Agent Skills installation paths, legacy file cleanup, and symlink/junction-safe install/uninstall behavior.
 - **`reference/jmcomic_src/`**: The "Knowledge Base". Contains the source code of the underlying `jmcomic` library. **Always read this first** when implementing new tools.
 
 > [!IMPORTANT]
@@ -46,16 +48,16 @@ When asked to add a new feature or tool, follow these steps:
       # Implementation
   ```
 
-### 3. Handle Variable Shadowing
+### 3. Register in `CAPABILITY_SPECS` & Handle Variable Shadowing
+- Register every new public capability in `src/jmcomic_ai/capabilities.py` (`CAPABILITY_SPECS`) with its `toolset`, `write`/`destructive` flags, and any `cli_mode` or `confirm_if` guardrail. Both `jmai call`/`jmai tools` and optional MCP only expose registered capabilities. Mark non-tool lifecycle methods on `JmcomicService` with `[not a tool]` in their docstring.
 - **Attention**: Avoid using the same name for parameters and local variables (e.g., don't use `page = client.search(page=page)`). Use `search_page` for result objects.
 
-### 4. Update the "Agent Manual" (`SKILL.md`)
-- Every new tool or parameter change **must** be reflected in `src/jmcomic_ai/skills/jmcomic/SKILL.md`.
-- This file is how other agents understand your capabilities.
+### 4. Update the Agent Manual & References
+- Reflect high-frequency CLI routing or guardrail changes in `src/jmcomic_ai/skills/jmcomic/SKILL.md`, and place detailed account/social/export schemas in the corresponding `src/jmcomic_ai/skills/jmcomic/references/*.md` file (e.g. `references/account_and_social.md`).
 
-### 5. Verify the MCP Integration
-- Run `uv run python tests/test_mcp_integration.py` (or use `python -m unittest discover tests` for all tests).
-- Ensure the new tool appears in `list_tools`, executes through the intended transport, and keeps stdio stdout valid JSON-RPC.
+### 5. Verify CLI & Optional MCP Integration
+- Run `uv run --no-extra mcp python -m unittest discover tests` and `uv run --extra mcp python -m unittest discover tests` (or `uv run --extra mcp python tests/test_mcp_integration.py` for targeted MCP checks).
+- Ensure the new capability matches `CAPABILITY_SPECS`, works via `jmai tools`/`jmai call`, appears in MCP `list_tools`, and keeps stdio stdout valid JSON-RPC.
 
 ### 6. Record Versioned Changes in Changelog
 - Do not create an `Unreleased` section or placeholder changelog entries before the release version is decided.
@@ -84,10 +86,13 @@ When asked to add a new feature or tool, follow these steps:
 - **Integration Tests**: Test the full MCP stack in `tests/test_mcp_integration.py`. This is the most important test for verifying "AI-readiness".
 
 ## 🚀 Key Commands
-- Start DEV server: `uv run jmai mcp`
+- Start DEV MCP server (requires `--extra mcp`): `uv run --extra mcp jmai mcp`
+- Run Core Tests (no MCP): `uv run --no-extra mcp python -m unittest discover tests`
+- Run Full Tests (with MCP): `uv run --extra mcp python -m unittest discover tests`
 - Run Lint: `uv run ruff check src`
 - Format: `uv run ruff format src`
-- Update Dependencies: `uv sync`
+- Run MyPy: `uv run --extra mcp mypy src`
+- Update Dependencies: `uv sync --extra mcp`
 - Check Version: `uv run python .github/check_version.py`
 - Build Package: `uv build`
 

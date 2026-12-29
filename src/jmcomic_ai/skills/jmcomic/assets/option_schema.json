@@ -27,17 +27,15 @@
         },
         "auth": {
             "type": "object",
-            "description": "Unified account authentication configuration (introduced in option v2.1). Supports ${ENV_VAR} placeholders. Unset variables resolve to null. Runtime cookies, user_id and jwt_token are excluded from upstream exports. Only explicitly configured cookies persist via update_option.",
+            "description": "Unified account authentication configuration (option v2.1). Supports ${ENV_VAR} placeholders. Persisted session state (cookies, user_id, jwt_token) written by `jmai auth login` is preserved by `update_option` and shared with upstream `jmcomic`/`jmv`.",
             "properties": {
                 "user_id": {
                     "type": ["string", "null"],
-                    "readOnly": true,
-                    "description": "Runtime API user ID, omitted when saving option.yml"
+                    "description": "API user ID persisted by `jmai auth login` or populated at runtime."
                 },
                 "jwt_token": {
                     "type": ["string", "null"],
-                    "readOnly": true,
-                    "description": "Runtime Bearer credential from API login. Never print or persist it."
+                    "description": "API Bearer JWT token persisted by `jmai auth login` or populated at runtime."
                 },
                 "username": {
                     "type": [

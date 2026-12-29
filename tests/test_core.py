@@ -113,6 +113,81 @@ class TestLoggingConfiguration(unittest.TestCase):
                 if result is not None and result is not handler:
                     result.close()
 
+    def test_global_handler_is_reused_when_only_attached_to_root_logger(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            log_path = (Path(temp_dir) / "root_only.log").resolve()
+            root_logger = logging.getLogger()
+            handler = logging.FileHandler(log_path, encoding="utf-8")
+            handler.set_name(GLOBAL_LOG_HANDLER_NAME)
+            root_logger.addHandler(handler)
+            result = None
+            try:
+                result = _get_global_file_handler(log_path)
+                self.assertIs(handler, result)
+            finally:
+                root_logger.removeHandler(handler)
+                handler.close()
+                if result is not None and result is not handler:
+                    result.close()
+
+    def test_service_context_manager_detaches_and_closes_global_log_handler(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            log_path = (root / "managed.log").resolve()
+            with JmcomicService(
+                option_path=str(root / "option.yml"),
+                task_log_dir=str(root / "tasks"),
+                log_path=str(log_path),
+            ) as service:
+                self.assertEqual(log_path, service.log_path)
+                # Nested service reusing the same log_path must not close the outer handler on exit.
+                with JmcomicService(
+                    option_path=str(root / "option.yml"),
+                    task_log_dir=str(root / "tasks"),
+                    log_path=str(log_path),
+                ):
+                    pass
+                for logger in (logging.getLogger(), logging.getLogger("jmcomic_ai"), jm_logger):
+                    self.assertTrue(
+                        any(
+                            isinstance(h, logging.FileHandler)
+                            and h.get_name() == GLOBAL_LOG_HANDLER_NAME
+                            and Path(h.baseFilename).resolve() == log_path
+                            for h in logger.handlers
+                        )
+                    )
+            for logger in (logging.getLogger(), logging.getLogger("jmcomic_ai"), jm_logger):
+                self.assertFalse(
+                    any(
+                        isinstance(h, logging.FileHandler)
+                        and h.get_name() == GLOBAL_LOG_HANDLER_NAME
+                        and Path(h.baseFilename).resolve() == log_path
+                        for h in logger.handlers
+                    )
+                )
+
+    def test_service_init_failure_closes_newly_created_log_handler(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bad_option = root / "bad.yml"
+            bad_option.write_text("- not-a-mapping\n", encoding="utf-8")
+            log_path = (root / "failed_init.log").resolve()
+            with self.assertRaises(ValueError):
+                JmcomicService(
+                    option_path=str(bad_option),
+                    task_log_dir=str(root / "tasks"),
+                    log_path=str(log_path),
+                )
+            for logger in (logging.getLogger(), logging.getLogger("jmcomic_ai"), jm_logger):
+                self.assertFalse(
+                    any(
+                        isinstance(h, logging.FileHandler)
+                        and h.get_name() == GLOBAL_LOG_HANDLER_NAME
+                        and Path(h.baseFilename).resolve() == log_path
+                        for h in logger.handlers
+                    )
+                )
+
 
 class TestJmcomicCompatibility(unittest.TestCase):
     def test_native_async_download_api_is_available(self):
@@ -137,6 +212,7 @@ class TestJmcomicCompatibility(unittest.TestCase):
         self.assertFalse(schema_client.get("additionalProperties", True))
         self.assertLessEqual(upstream_client_keys, set(schema_client["properties"]))
 
+    @unittest.skipUnless(importlib.util.find_spec("jsonschema") is not None, "jsonschema not installed")
     def test_option_schema_exposes_upstream_download_progress_plugin(self):
         project_root = Path(__file__).resolve().parents[1]
         schema_path = project_root / "src" / "jmcomic_ai" / "skills" / "jmcomic" / "assets" / "option_schema.json"
@@ -169,6 +245,7 @@ class TestJmcomicCompatibility(unittest.TestCase):
         self.assertTrue(list(validator.iter_errors(invalid_progress)))
         self.assertFalse(list(validator.iter_errors(other_plugin)))
 
+    @unittest.skipUnless(importlib.util.find_spec("jsonschema") is not None, "jsonschema not installed")
     def test_option_schema_accepts_full_default_option_and_v2_1_fields(self):
         project_root = Path(__file__).resolve().parents[1]
         schema_path = project_root / "src" / "jmcomic_ai" / "skills" / "jmcomic" / "assets" / "option_schema.json"
@@ -240,6 +317,7 @@ class TestJmcomicCompatibility(unittest.TestCase):
             )
         )
 
+    @unittest.skipUnless(importlib.util.find_spec("jsonschema") is not None, "jsonschema not installed")
     def test_option_schema_accepts_2_7_17_shortcuts_and_metadata_plugin(self):
         project_root = Path(__file__).resolve().parents[1]
         schema_path = project_root / "src" / "jmcomic_ai" / "skills" / "jmcomic" / "assets" / "option_schema.json"
@@ -888,27 +966,15 @@ class TestDownloadTaskLogs(unittest.IsolatedAsyncioTestCase):
 
 
 class TestOptionAuthAndSessionSync(unittest.TestCase):
-    @staticmethod
-    def _close_temp_handlers(temp_root: Path) -> None:
-        resolved = temp_root.resolve()
-        for logger in (logging.getLogger(), logging.getLogger("jmcomic_ai"), jm_logger):
-            for handler in list(logger.handlers):
-                if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).resolve().is_relative_to(
-                    resolved
-                ):
-                    logger.removeHandler(handler)
-                    handler.close()
-
     def test_login_syncs_session_auth_without_persisting_credentials(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             option_path = root / "option.yml"
-            try:
-                service = JmcomicService(
-                    option_path=str(option_path),
-                    task_log_dir=str(root / "tasks"),
-                    log_path=str(root / "service.log"),
-                )
+            with JmcomicService(
+                option_path=str(option_path),
+                task_log_dir=str(root / "tasks"),
+                log_path=str(root / "service.log"),
+            ) as service:
                 client = Mock(spec=JmApiClient)
                 client._user_id = None
                 client._username = None
@@ -942,17 +1008,39 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                 self.assertEqual("7788", service.option.auth.get("user_id"))
                 self.assertEqual("runtime-marker", service.option.auth.get("jwt_token"))
 
-                # Explicit auth update clears old session auth and writes env placeholders cleanly.
+                # Explicit auth credential update clears stale session auth and writes env placeholders cleanly.
                 service.update_option(
-                    {"auth": {"username": "${JM_USERNAME}", "password": "${JM_PASSWORD}", "jwt_token": "runtime-marker"}}
+                    {"auth": {"username": "${JM_USERNAME}", "password": "${JM_PASSWORD}"}}
                 )
                 self.assertIsNone(service._session_auth)
                 updated_yaml = option_path.read_text(encoding="utf-8")
                 self.assertNotIn("jwt_token", updated_yaml)
                 self.assertIn("${JM_USERNAME}", updated_yaml)
                 self.assertIn("${JM_PASSWORD}", updated_yaml)
-            finally:
-                self._close_temp_handlers(root)
+
+                # Explicitly persisted session auth (cookies + user_id + jwt_token) survives unrelated updates
+                # and is cleared automatically when switching credentials.
+                service.update_option(
+                    {
+                        "auth": {
+                            "username": "alice",
+                            "cookies": {"AVS": "persisted_avs"},
+                            "user_id": "7788",
+                            "jwt_token": "persisted-jwt",
+                        }
+                    }
+                )
+                service.update_option({"download": {"threading": {"image": 16}}})
+                persisted_yaml = option_path.read_text(encoding="utf-8")
+                self.assertIn("persisted_avs", persisted_yaml)
+                self.assertIn("7788", persisted_yaml)
+                self.assertIn("persisted-jwt", persisted_yaml)
+
+                service.update_option({"auth": {"username": "bob", "password": "new_password"}})
+                switched_yaml = option_path.read_text(encoding="utf-8")
+                self.assertIn("bob", switched_yaml)
+                self.assertNotIn("persisted_avs", switched_yaml)
+                self.assertNotIn("persisted-jwt", switched_yaml)
 
     def test_top_level_auth_lazily_logs_in_and_preserves_env_placeholders_and_file_only_logs(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -966,40 +1054,37 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                 '  password: "${JM_PASSWORD}"\n',
                 encoding="utf-8",
             )
-            try:
-                with (
-                    patch.dict(
-                        os.environ,
-                        {"JM_USERNAME": "env_user", "JM_PASSWORD": "CANARY_ENV_SECRET_42"},
-                        clear=False,
-                    ),
-                    patch.object(JmOption, "login_with_option_auth", autospec=True) as mock_auto_login,
-                ):
-                    service = JmcomicService(
-                        option_path=str(option_path),
-                        task_log_dir=str(root / "tasks"),
-                        log_path=str(root / "service.log"),
-                    )
-                    # Lazy initialization: zero network login calls during __init__.
-                    mock_auto_login.assert_not_called()
-                    # File-only logging enforced even when option.yml sets log: pretty.
-                    self.assertTrue(all(isinstance(h, logging.FileHandler) for h in jm_logger.handlers))
+            with (
+                patch.dict(
+                    os.environ,
+                    {"JM_USERNAME": "env_user", "JM_PASSWORD": "CANARY_ENV_SECRET_42"},
+                    clear=False,
+                ),
+                patch.object(JmOption, "login_with_option_auth", autospec=True) as mock_auto_login,
+                JmcomicService(
+                    option_path=str(option_path),
+                    task_log_dir=str(root / "tasks"),
+                    log_path=str(root / "service.log"),
+                ) as service,
+            ):
+                # Lazy initialization: zero network login calls during __init__.
+                mock_auto_login.assert_not_called()
+                # File-only logging enforced even when option.yml sets log: pretty.
+                self.assertTrue(all(isinstance(h, logging.FileHandler) for h in jm_logger.handlers))
 
-                    with patch.object(service.option, "build_jm_client", return_value=Mock()):
-                        _ = service.get_client()
-                    mock_auto_login.assert_called_once_with(service.option)
+                with patch.object(service.option, "build_jm_client", return_value=Mock()):
+                    _ = service.get_client()
+                mock_auto_login.assert_called_once_with(service.option)
 
-                    # Updating unrelated option fields must preserve ${ENV_VAR} placeholders and log: pretty.
-                    msg = service.update_option({"download": {"threading": {"image": 25}}})
-                    self.assertIn("option updated and saved", msg)
-                    saved_text = option_path.read_text(encoding="utf-8")
-                    self.assertIn("${JM_USERNAME}", saved_text)
-                    self.assertIn("${JM_PASSWORD}", saved_text)
-                    self.assertIn("log: pretty", saved_text)
-                    self.assertNotIn("CANARY_ENV_SECRET_42", saved_text)
-                    self.assertTrue(all(isinstance(h, logging.FileHandler) for h in jm_logger.handlers))
-            finally:
-                self._close_temp_handlers(root)
+                # Updating unrelated option fields must preserve ${ENV_VAR} placeholders and log: pretty.
+                msg = service.update_option({"download": {"threading": {"image": 25}}})
+                self.assertIn("option updated and saved", msg)
+                saved_text = option_path.read_text(encoding="utf-8")
+                self.assertIn("${JM_USERNAME}", saved_text)
+                self.assertIn("${JM_PASSWORD}", saved_text)
+                self.assertIn("log: pretty", saved_text)
+                self.assertNotIn("CANARY_ENV_SECRET_42", saved_text)
+                self.assertTrue(all(isinstance(h, logging.FileHandler) for h in jm_logger.handlers))
 
     def test_pretty_log_and_download_progress_never_pollute_stdout_or_strip_task_handlers(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1037,12 +1122,12 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                 with (
                     patch("importlib.util.find_spec", side_effect=fake_find_spec),
                     redirect_stdout(stdout),
-                ):
-                    service = JmcomicService(
+                    JmcomicService(
                         option_path=str(option_path),
                         task_log_dir=str(root / "tasks"),
                         log_path=str(root / "service.log"),
-                    )
+                    ) as service,
+                ):
                     # Simulate a concurrent download task holding a per-task file handler on jm_logger.
                     with service._download_task_log("download-album", "123", "concurrent-task") as (_, task_log):
                         task_handlers_before = [
@@ -1103,7 +1188,6 @@ class TestOptionAuthAndSessionSync(unittest.TestCase):
                 JmModuleConfig.CLASS_DOWNLOADER = orig_downloader
                 JmModuleConfig.CLASS_ASYNC_DOWNLOADER = orig_async_downloader
                 JmModuleConfig.FLAG_ENABLE_JM_LOG = orig_log_flag
-                self._close_temp_handlers(root)
 
 
 class TestDailyCheckin(unittest.TestCase):

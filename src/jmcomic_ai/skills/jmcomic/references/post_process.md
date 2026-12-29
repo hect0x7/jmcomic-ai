@@ -3,8 +3,7 @@
 Detailed `dir_rule` usage and output-path examples for `post_process`. The SKILL.md summary
 points here; this file carries the full set of combinations.
 
-By default, `post_process` exports the whole album; pass `level: photo` to export each
-chapter separately. The standalone script defaults to `--level photo`.
+By default, `post_process` and `jmai export` export the whole album (`--level album`); pass `level: photo` (or `--level photo`) to export each chapter separately.
 Output names default to `[JM车号]标题`; `filename_rule` overrides the name using the same
 single-segment DSL described below. A full `dir_rule` overrides both the directory and name.
 Images are read in natural filename order (1, 2, 10), excluding hidden files, directories,

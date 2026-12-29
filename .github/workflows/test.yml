@@ -48,14 +48,23 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install dependencies
+      - name: Install core dependencies (without mcp)
         run: |
-          uv sync
+          uv sync --no-extra mcp
 
-      - name: Run tests with unittest
+      - name: Run core CLI tests without mcp
         env:
           PYTHONIOENCODING: utf-8
-        run: uv run python -m unittest discover -s tests -t . -v
+        run: uv run --no-extra mcp python -m unittest discover -s tests -t . -v
+
+      - name: Install optional mcp extra
+        run: |
+          uv sync --extra mcp
+
+      - name: Run full test suite with mcp
+        env:
+          PYTHONIOENCODING: utf-8
+        run: uv run --extra mcp python -m unittest discover -s tests -t . -v
 
       - name: Upload test logs on failure
         if: failure()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import os
 import shlex
@@ -12,6 +13,7 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 PACKAGE_NAME = "jmcomic-ai"
+MCP_PACKAGE_SPEC = f"{PACKAGE_NAME}[mcp]"
 
 
 class UpdateError(RuntimeError):
@@ -89,6 +91,29 @@ def _pip_available() -> bool:
     return result.returncode == 0
 
 
+def _has_mcp_installed() -> bool:
+    return importlib.util.find_spec("mcp") is not None
+
+
+def _is_uv_tool_env(uv_executable: str) -> bool | None:
+    """Return True if sys.prefix is inside uv's tool dir, False if outside, None if unknown."""
+    uv_tool_dir = _get_uv_tool_dir(uv_executable)
+    if uv_tool_dir is None:
+        return None
+    return _is_within(Path(sys.prefix).resolve(), uv_tool_dir.resolve())
+
+
+def format_mcp_install_hint() -> str:
+    """Return an installer-appropriate command to install the optional [mcp] extra."""
+    installer = get_installer()
+    if installer == "uv":
+        uv_executable = shutil.which("uv")
+        if uv_executable is not None and _is_uv_tool_env(uv_executable) is True:
+            return f'uv tool install --force "{MCP_PACKAGE_SPEC}"'
+        return f'uv pip install "{MCP_PACKAGE_SPEC}"'
+    return f'pip install -U "{MCP_PACKAGE_SPEC}"'
+
+
 def detect_update_strategy() -> UpdateStrategy:
     """Select a safe updater for the current installation."""
     installation_source = get_installation_source()
@@ -97,17 +122,26 @@ def detect_update_strategy() -> UpdateStrategy:
     if installation_source == "missing":
         raise UpdateError("Cannot find installed package metadata for jmcomic-ai")
 
+    preserve_mcp = _has_mcp_installed()
+    package_spec = MCP_PACKAGE_SPEC if preserve_mcp else PACKAGE_NAME
+
     installer = get_installer()
     uv_executable = shutil.which("uv")
     if installer == "uv":
         if uv_executable is None:
             raise UpdateError("The package was installed by uv, but the uv executable is unavailable")
-        uv_tool_dir = _get_uv_tool_dir(uv_executable)
-        if uv_tool_dir is None:
+        in_uv_tool = _is_uv_tool_env(uv_executable)
+        if in_uv_tool is None:
             raise UpdateError("Cannot determine whether the current uv installation is a tool environment")
-        if _is_within(Path(sys.prefix).resolve(), uv_tool_dir.resolve()):
+        if in_uv_tool:
             if installation_source == "direct-url":
                 raise UpdateError("Local or archive uv tool installation detected. Reinstall from the same source to update safely.")
+            if preserve_mcp:
+                return UpdateStrategy(
+                    name="uv tool",
+                    command=(uv_executable, "tool", "install", "--upgrade", package_spec, "--no-config"),
+                    display_command=("uv", "tool", "install", "--upgrade", package_spec, "--no-config"),
+                )
             return UpdateStrategy(
                 name="uv tool",
                 command=(uv_executable, "tool", "upgrade", PACKAGE_NAME, "--no-config"),
@@ -125,7 +159,7 @@ def detect_update_strategy() -> UpdateStrategy:
                 "--python",
                 sys.executable,
                 "--upgrade",
-                PACKAGE_NAME,
+                package_spec,
                 "--no-config",
             ),
             display_command=(
@@ -135,7 +169,7 @@ def detect_update_strategy() -> UpdateStrategy:
                 "--python",
                 "python",
                 "--upgrade",
-                PACKAGE_NAME,
+                package_spec,
                 "--no-config",
             ),
         )
@@ -148,8 +182,8 @@ def detect_update_strategy() -> UpdateStrategy:
             raise UpdateError("The package was installed by pip, but pip is unavailable in the current Python environment")
         return UpdateStrategy(
             name="pip",
-            command=(sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE_NAME),
-            display_command=("python", "-m", "pip", "install", "--upgrade", PACKAGE_NAME),
+            command=(sys.executable, "-m", "pip", "install", "--upgrade", package_spec),
+            display_command=("python", "-m", "pip", "install", "--upgrade", package_spec),
         )
 
     raise UpdateError(f"Unsupported or unknown package installer: {installer or 'unknown'}")

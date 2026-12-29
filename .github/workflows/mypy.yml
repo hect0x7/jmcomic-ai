@@ -35,9 +35,9 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install dependencies
+      - name: Install dependencies (with mcp extra)
         run: |
-          uv sync
+          uv sync --extra mcp
 
       - name: Run mypy
-        run: uv run mypy src/
+        run: uv run --extra mcp mypy src/

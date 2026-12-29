@@ -11,13 +11,8 @@ from datetime import date as calendar_date
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from uuid import uuid4
-
-try:
-    from mcp.server.fastmcp import Context
-except ImportError:
-    Context = Any  # type: ignore
 
 from jmcomic import (
     AbstractJmClient,
@@ -146,6 +141,11 @@ def _get_record_task_context(record: logging.LogRecord) -> Mapping[str, Any]:
     return dict(get_jm_task_context())
 
 
+def _managed_loggers() -> tuple[logging.Logger, ...]:
+    """Return the process-wide loggers routed to the global service log file."""
+    return (logging.getLogger(), logging.getLogger("jmcomic_ai"), jm_logger)
+
+
 def _configure_logger_file_only(
     logger: logging.Logger,
     global_handler: logging.FileHandler,
@@ -165,9 +165,9 @@ def _configure_logger_file_only(
     logger.propagate = False
 
 
-def _get_global_file_handler(log_path: Path) -> logging.FileHandler:
-    """Reuse one process-wide file handler for both JMComic logger namespaces."""
-    for logger in (logging.getLogger("jmcomic_ai"), jm_logger):
+def _find_global_file_handler(log_path: Path) -> logging.FileHandler | None:
+    """Return an existing global file handler for log_path across managed loggers."""
+    for logger in _managed_loggers():
         for handler in logger.handlers:
             if (
                 isinstance(handler, logging.FileHandler)
@@ -175,6 +175,14 @@ def _get_global_file_handler(log_path: Path) -> logging.FileHandler:
                 and Path(handler.baseFilename).resolve() == log_path
             ):
                 return handler
+    return None
+
+
+def _get_global_file_handler(log_path: Path) -> logging.FileHandler:
+    """Reuse one process-wide file handler across all managed logger namespaces."""
+    existing = _find_global_file_handler(log_path)
+    if existing is not None:
+        return existing
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(log_path, encoding="utf-8")
@@ -211,42 +219,81 @@ class _TaskLogFilter(logging.Filter):
         return True
 
 
-class _McpDownloaderBase(JmDownloader):  # type: ignore[misc, valid-type]
-    """共享 ctx/logger/safe_ctx_call 接线的基类。"""
+class ProgressSink(Protocol):
+    """Transport-agnostic synchronous progress receiver for download operations."""
 
-    def __init__(self, option: Any, ctx: Any, loop: Any, service_logger: logging.Logger, threading_mod: Any) -> None:
+    def info(self, message: str) -> None: ...
+
+    def report_progress(self, progress: int, total: int) -> None: ...
+
+
+def _atomic_pack_option(data: dict[str, Any], path: Path) -> None:
+    """Atomically persist YAML option dict via sibling temp file + os.replace."""
+    import threading
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    suffix = path.suffix if path.suffix.lower() in (".yml", ".yaml", ".json") else ".yml"
+    tmp_path = path.parent / f".{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp{suffix}"
+    try:
+        PackerUtil.pack(data, str(tmp_path))
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+class _ProgressDownloaderBase(JmDownloader):  # type: ignore[misc, valid-type]
+    """Shared base downloader forwarding progress events to a synchronous ProgressSink."""
+
+    def __init__(
+        self,
+        option: Any,
+        progress: ProgressSink | None,
+        service_logger: logging.Logger,
+        threading_mod: Any,
+    ) -> None:
         super().__init__(option)
-        self.ctx = ctx
-        self.loop = loop
+        self.progress_sink = progress
         self.service_logger = service_logger
         self.threading_mod = threading_mod
 
-    def _safe_ctx_call(self, coro_func: Any, error_msg_prefix: str) -> None:
-        """安全地调用 MCP Context 异步方法，防止进度报告失败中止下载"""
-        if self.ctx:
+    def _emit_info(self, msg: str, error_msg_prefix: str) -> None:
+        if self.progress_sink is not None:
             try:
-                future = asyncio.run_coroutine_threadsafe(coro_func(), self.loop)
+                self.progress_sink.info(msg)
+            except Exception as e:
+                self.service_logger.warning(f"{error_msg_prefix}: {e}")
 
-                def _on_done(f: Any) -> None:
-                    try:
-                        f.result()
-                    except Exception as e:
-                        self.service_logger.warning(f"{error_msg_prefix}: {e}")
-
-                future.add_done_callback(_on_done)
+    def _emit_progress(self, current: int, total: int, error_msg_prefix: str) -> None:
+        if self.progress_sink is not None and total > 0:
+            try:
+                self.progress_sink.report_progress(current, total)
             except Exception as e:
                 self.service_logger.warning(f"{error_msg_prefix}: {e}")
 
 
-class McpProgressDownloader(_McpDownloaderBase):
-    def __init__(self, option: Any, ctx: Any, loop: Any, service_logger: logging.Logger, threading_mod: Any) -> None:
-        super().__init__(option, ctx, loop, service_logger, threading_mod)
+class AlbumProgressDownloader(_ProgressDownloaderBase):
+    def __init__(
+        self,
+        option: Any,
+        progress: ProgressSink | None,
+        service_logger: logging.Logger,
+        threading_mod: Any,
+    ) -> None:
+        super().__init__(option, progress, service_logger, threading_mod)
         self.photo_progress: dict[Any, dict[str, int]] = {}  # {photo_id: {"current": 0, "total": 0}}
         self.lock = self.threading_mod.Lock()
 
     def before_album(self, album: Any) -> None:
         super().before_album(album)
-        # Send detailed album info
         album_dict = {
             "id": str(album.album_id),
             "title": str(album.name),
@@ -256,13 +303,13 @@ class McpProgressDownloader(_McpDownloaderBase):
         }
         msg = f"📚 Album Info: {json.dumps(album_dict, ensure_ascii=False)}"
         self.service_logger.info(msg)
-        self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send album info to ctx")
+        self._emit_info(msg, "Failed to report album info")
 
     def after_album(self, album: Any) -> None:
         super().after_album(album)
         msg = f"✅ Album download completed: {album.name}"
         self.service_logger.info(msg)
-        self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send album completion to ctx")
+        self._emit_info(msg, "Failed to report album completion")
 
     def before_photo(self, photo: Any) -> None:
         super().before_photo(photo)
@@ -270,7 +317,7 @@ class McpProgressDownloader(_McpDownloaderBase):
             self.photo_progress[photo.photo_id] = {"current": 0, "total": len(photo)}
         msg = f"📖 Starting chapter: {photo.photo_id} - {photo.name} ({len(photo)} pages)"
         self.service_logger.info(msg)
-        self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send chapter start to ctx")
+        self._emit_info(msg, "Failed to report chapter start")
 
     def after_image(self, image: Any, img_save_path: str) -> None:
         super().after_image(image, img_save_path)
@@ -287,12 +334,18 @@ class McpProgressDownloader(_McpDownloaderBase):
         if total > 0:
             msg = f"Chapter {photo_id}: {current}/{total}"
             self.service_logger.info(msg)
-            self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send image progress to ctx")
+            self._emit_info(msg, "Failed to report image progress")
 
 
-class McpPhotoProgressDownloader(_McpDownloaderBase):
-    def __init__(self, option: Any, ctx: Any, loop: Any, service_logger: logging.Logger, threading_mod: Any) -> None:
-        super().__init__(option, ctx, loop, service_logger, threading_mod)
+class PhotoProgressDownloader(_ProgressDownloaderBase):
+    def __init__(
+        self,
+        option: Any,
+        progress: ProgressSink | None,
+        service_logger: logging.Logger,
+        threading_mod: Any,
+    ) -> None:
+        super().__init__(option, progress, service_logger, threading_mod)
         self.current = 0
         self.total = 0
         self.lock = self.threading_mod.Lock()
@@ -308,13 +361,13 @@ class McpPhotoProgressDownloader(_McpDownloaderBase):
         }
         msg = f"📖 Photo Info: {json.dumps(photo_dict, ensure_ascii=False)}"
         self.service_logger.info(msg)
-        self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send photo info to ctx")
+        self._emit_info(msg, "Failed to report photo info")
 
     def after_photo(self, photo: Any) -> None:
         super().after_photo(photo)
         msg = f"✅ Photo download completed: {photo.name} ({self.current} images)"
         self.service_logger.info(msg)
-        self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send photo completion to ctx")
+        self._emit_info(msg, "Failed to report photo completion")
 
     def after_image(self, image: Any, img_save_path: str) -> None:
         super().after_image(image, img_save_path)
@@ -330,17 +383,12 @@ class McpPhotoProgressDownloader(_McpDownloaderBase):
             msg = f"Downloading: {current} images downloaded"
 
         self.service_logger.info(msg)
-        if self.ctx:
-            self._safe_ctx_call(lambda: self.ctx.info(msg), "Failed to send download progress to ctx")
-            if hasattr(self.ctx, "report_progress") and self.total > 0:
-                self._safe_ctx_call(
-                    lambda: self.ctx.report_progress(self.current, self.total), "Failed to report progress to ctx"
-                )
+        self._emit_info(msg, "Failed to report download progress")
+        self._emit_progress(current, total, "Failed to report numeric progress")
 
 
 def _build_progress_downloaders(
-    ctx: Any,
-    loop: Any,
+    progress: ProgressSink | None,
     service_logger: logging.Logger,
     threading_mod: Any,
 ) -> tuple[Any, Any]:
@@ -348,22 +396,13 @@ def _build_progress_downloaders(
     构建 album 级与 photo 级两个带进度上报的 JmDownloader 工厂（通过 functools.partial 预绑定参数）。
 
     [not a tool]
-
-    Args:
-        ctx: MCP Context，可能为 None。
-        loop: 调用方所在的事件循环（用于 run_coroutine_threadsafe）。
-        service_logger: 日志器。
-        threading_mod: ``threading`` 模块（album 级进度需要 Lock）。
-
-    Returns:
-        (album_downloader_partial, photo_downloader_partial)
     """
     return (
         functools.partial(
-            McpProgressDownloader, ctx=ctx, loop=loop, service_logger=service_logger, threading_mod=threading_mod
+            AlbumProgressDownloader, progress=progress, service_logger=service_logger, threading_mod=threading_mod
         ),
         functools.partial(
-            McpPhotoProgressDownloader, ctx=ctx, loop=loop, service_logger=service_logger, threading_mod=threading_mod
+            PhotoProgressDownloader, progress=progress, service_logger=service_logger, threading_mod=threading_mod
         ),
     )
 
@@ -454,18 +493,22 @@ class JmcomicService:
         task_log_dir: str | None = None,
         log_path: str | None = None,
     ):
-        self._setup_logging(log_path)
-        self.option_path = resolve_option_path(option_path, self.logger)
-        self.task_log_dir = (
-            Path(task_log_dir or os.getenv(ENV_TASK_LOG_DIR) or DEFAULT_TASK_LOG_DIR).expanduser().resolve()
-        )
-        self._session_auth: dict[str, Any] | None = None
-        self.option = self._load_option()
-        self._client: AbstractJmClient | None = None
-        self._ensure_init()
-        from jmcomic_ai.downloads import DownloadTasks
+        self._owns_log_handler = self._setup_logging(log_path)
+        try:
+            self.option_path = resolve_option_path(option_path, self.logger)
+            self.task_log_dir = (
+                Path(task_log_dir or os.getenv(ENV_TASK_LOG_DIR) or DEFAULT_TASK_LOG_DIR).expanduser().resolve()
+            )
+            self._session_auth: dict[str, Any] | None = None
+            self.option = self._load_option()
+            self._client: AbstractJmClient | None = None
+            self._ensure_init()
+            from jmcomic_ai.downloads import DownloadTasks
 
-        self._downloads = DownloadTasks(self)
+            self._downloads = DownloadTasks(self)
+        except BaseException:
+            self.close()
+            raise
 
     def _enforce_file_only_logging(self) -> None:
         log_path = getattr(self, "log_path", None)
@@ -538,15 +581,47 @@ class JmcomicService:
     def client(self, value: AbstractJmClient | None) -> None:
         self._client = value
 
-    def _setup_logging(self, log_path: str | None = None):
+    def _setup_logging(self, log_path: str | None = None) -> bool:
         """Route jmcomic and jmcomic_ai logs to one global file only."""
         self.log_path = Path(log_path or os.getenv(ENV_LOG_PATH) or DEFAULT_LOG_PATH).expanduser().resolve()
         self.logger = logging.getLogger("jmcomic_ai")
+        created_new = _find_global_file_handler(self.log_path) is None
         global_handler = _get_global_file_handler(self.log_path)
-        _configure_logger_file_only(logging.getLogger(), global_handler)
-        _configure_logger_file_only(self.logger, global_handler)
-        _configure_logger_file_only(jm_logger, global_handler)
+        for logger in _managed_loggers():
+            _configure_logger_file_only(logger, global_handler)
         self.logger.info(f"Logging initialized: path={self.log_path}")
+        return created_new
+
+    def close(self) -> None:
+        """Detach and close the global log file handler owned by this service.
+
+        [not a tool]
+        """
+        if not getattr(self, "_owns_log_handler", False):
+            return
+        log_path = getattr(self, "log_path", None)
+        if log_path is None:
+            return
+        resolved = Path(log_path).resolve()
+        closed: set[int] = set()
+        for logger in _managed_loggers():
+            for handler in list(logger.handlers):
+                if (
+                    isinstance(handler, logging.FileHandler)
+                    and handler.get_name() == GLOBAL_LOG_HANDLER_NAME
+                    and Path(handler.baseFilename).resolve() == resolved
+                ):
+                    logger.removeHandler(handler)
+                    if id(handler) not in closed:
+                        handler.close()
+                        closed.add(id(handler))
+        self._owns_log_handler = False
+
+    def __enter__(self) -> "JmcomicService":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
 
     @contextmanager
     def _download_task_log(self, tool_name: str, jm_id: str, task_id: str | None = None) -> Iterator[tuple[str, Path]]:
@@ -618,8 +693,9 @@ class JmcomicService:
             }
         """
         try:
-            # 1. 获取当前配置（对已持久化的 auth 字段保留原始 ${ENV} 占位符及显式 cookies）
+            # 1. 获取当前配置（对已持久化的 auth 字段保留原始 ${ENV} 占位符与已保存登录态）
             current_option = copy.deepcopy(self.option.deconstruct())
+            persisted_auth: dict[str, Any] | None = None
             if self.option_path.exists():
                 try:
                     persisted_raw, _ = PackerUtil.unpack(str(self.option_path))
@@ -627,28 +703,37 @@ class JmcomicService:
                     persisted_raw = None
                 if isinstance(persisted_raw, dict):
                     if isinstance(persisted_raw.get("auth"), dict):
-                        current_option["auth"] = copy.deepcopy(persisted_raw["auth"])
+                        persisted_auth = copy.deepcopy(persisted_raw["auth"])
+                        current_option["auth"] = copy.deepcopy(persisted_auth)
                     if persisted_raw.get("log") == "pretty":
                         current_option["log"] = "pretty"
 
-            # 2. 合并配置
+            # 2. 合并配置（支持通过 None 显式删键；切账号或改凭据时清掉旧会话态防串号/短路）
+            auth_update = option_updates.get("auth") if isinstance(option_updates.get("auth"), dict) else None
             merged_option = JmOption.merge_default_dict(copy.deepcopy(option_updates), current_option)
+            if isinstance(merged_option.get("auth"), dict):
+                merged_auth = {k: v for k, v in merged_option["auth"].items() if v is not None}
+                if auth_update is not None:
+                    creds_changed = (
+                        ("username" in auth_update and auth_update["username"] != (persisted_auth or {}).get("username"))
+                        or ("password" in auth_update and auth_update["password"] != (persisted_auth or {}).get("password"))
+                    )
+                    if creds_changed:
+                        for session_key in ("cookies", "user_id", "jwt_token"):
+                            if session_key not in auth_update:
+                                merged_auth.pop(session_key, None)
+                merged_option["auth"] = merged_auth
 
             # 3. 验证配置（使用副本避免 construct 提前将 ${ENV} 展开为明文或置空，并屏蔽 pretty/progress 副作用）
             new_option = _construct_option_safely(merged_option, option_cls=JmOption)
 
-            # 4. 保存到文件（不写入运行时临时 user_id 和 jwt_token，保留原始 auth 占位符与显式 cookies）
+            # 4. 原子保存到文件（完整保留磁盘或显式写入的 auth 字段；纯内存 _session_auth 仍不会误落盘）
             to_save = new_option.deconstruct()
             if isinstance(merged_option.get("auth"), dict):
-                to_save["auth"] = {
-                    key: value
-                    for key, value in merged_option["auth"].items()
-                    if key not in ("user_id", "jwt_token")
-                }
+                to_save["auth"] = copy.deepcopy(merged_option["auth"])
             if merged_option.get("log") == "pretty":
                 to_save["log"] = "pretty"
-            self.option_path.parent.mkdir(parents=True, exist_ok=True)
-            PackerUtil.pack(to_save, str(self.option_path))
+            _atomic_pack_option(to_save, self.option_path)
 
             # 5. 更新内存中的 option（显式修改 auth 时清理旧 MCP 临时登录态，否则保留）
             if "auth" in option_updates:
@@ -1094,7 +1179,7 @@ class JmcomicService:
         photo_workers: int | None = None,
         image_workers: int | None = None,
         export_formats: list[str] | None = None,
-        ctx: Context | None = None,
+        progress: ProgressSink | None = None,
     ) -> dict[str, Any]:
         """有界批量下载并等待整批结果，支持 album/photo 和 zip/pdf/long_img 导出。
 
@@ -1104,27 +1189,26 @@ class JmcomicService:
         真实图片/导出路径、task_id/log_path/report_path。部分失败返回 partial，全部失败 failed。
         items 的 id 保留请求编号，actual_id 是上游实际本子/章节编号；不同时向用户说明两者。
         适合短批次；需要提前拿到 task_id、轮询及主动取消时使用 start_download。
-        MCP Context 自动注入，用于实时进度通知；调用方断开时协作取消并等待工作线程退出。
+        支持注入进度回调；调用方断开时协作取消并等待工作线程退出。
         """
         try:
             plan = self._downloads.plan(ids, kind, album_workers, photo_workers, image_workers, export_formats)
-            state = self._downloads.start(plan, ctx)
+            state = self._downloads.start(plan, progress)
             return await self._downloads.wait(state["task_id"])
         except DownloadStartError as error:
             return error.state
         except (ValueError, TypeError, OSError) as error:
             return {"status": "error", "error": str(error)}
 
-    async def download_album(self, album_id: str, ctx: Context | None = None) -> dict[str, Any]:
+    async def download_album(self, album_id: str, progress: ProgressSink | None = None) -> dict[str, Any]:
         """
         在后台下载整个本子。
 
         这是一个阻塞操作，会等待下载完成后返回。
-        下载进度会通过日志和 MCP Context（如果可用）实时报告。
+        下载进度会通过日志和进度回调（如果可用）实时报告。
 
         参数:
             album_id: 要下载的本子 ID (例如 "123456")
-            ctx: MCP Context，用于实时报告进度和日志（由 FastMCP 自动注入）
 
         返回:
             包含以下内容的字典：
@@ -1135,7 +1219,7 @@ class JmcomicService:
                 - duration: 下载调用总耗时（秒）
                 - image_paths: 实际下载或命中缓存的图片绝对路径
                 - export_files: 下载插件生成的文件路径，按扩展名分组
-                - task_id: 本次 MCP 下载调用的任务 ID
+                - task_id: 本次下载调用的任务 ID
                 - log_path: 本次调用专属日志文件的绝对路径
                 - error: 如果失败则包含错误信息
         """
@@ -1150,12 +1234,11 @@ class JmcomicService:
                 "export_files": {},
             }
             try:
-                loop = asyncio.get_running_loop()
-                McpProgressDownloader, _ = _build_progress_downloaders(ctx, loop, self.logger, threading)
+                album_downloader, _ = _build_progress_downloaders(progress, self.logger, threading)
 
                 def _blocking_download():
                     self.logger.info(f"Starting blocking download for album {album_id}")
-                    result = self.option.download_album(album_id, downloader=McpProgressDownloader)
+                    result = self.option.download_album(album_id, downloader=album_downloader)
                     self.logger.info(f"Download completed for album {album_id}")
                     return result
 
@@ -1179,13 +1262,12 @@ class JmcomicService:
                 "error": error_msg,
             }
 
-    async def download_photo(self, photo_id: str, ctx: Context | None = None) -> dict[str, Any]:
+    async def download_photo(self, photo_id: str, progress: ProgressSink | None = None) -> dict[str, Any]:
         """
         下载本子中的特定章节。
 
         参数:
             photo_id: 要下载的章节 ID (例如 "123456")
-            ctx: MCP Context，用于实时报告进度和日志（由 FastMCP 自动注入）
 
         返回:
             包含以下内容的字典：
@@ -1196,7 +1278,7 @@ class JmcomicService:
                 - duration: 下载调用总耗时（秒）
                 - image_paths: 实际下载或命中缓存的图片绝对路径
                 - export_files: 下载插件生成的文件路径，按扩展名分组
-                - task_id: 本次 MCP 下载调用的任务 ID
+                - task_id: 本次下载调用的任务 ID
                 - log_path: 本次调用专属日志文件的绝对路径
                 - error: 如果失败则包含错误信息
         """
@@ -1210,12 +1292,11 @@ class JmcomicService:
                 "export_files": {},
             }
             try:
-                loop = asyncio.get_running_loop()
-                _, McpPhotoProgressDownloader = _build_progress_downloaders(ctx, loop, self.logger, threading)
+                _, photo_downloader = _build_progress_downloaders(progress, self.logger, threading)
 
                 def _blocking_download():
                     self.logger.info(f"Starting download for photo {photo_id}")
-                    result = self.option.download_photo(photo_id, downloader=McpPhotoProgressDownloader)
+                    result = self.option.download_photo(photo_id, downloader=photo_downloader)
                     self.logger.info(f"Download completed for photo {photo_id}")
                     return result
 

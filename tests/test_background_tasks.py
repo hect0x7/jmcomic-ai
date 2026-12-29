@@ -117,8 +117,14 @@ class TestBackgroundTasks(unittest.TestCase):
         self.assertTrue(self.store.owner_alive(job["task_id"]))
         # The launching CLI has exited. Query using a new process, without loading configuration.
         environment = {**self.environment, "JM_OPTION_PATH": str(self.root / "nonexistent" / "bad.yml")}
+        deadline = time.monotonic() + 10
         state = self.cli("task", "status", job["task_id"], "--json", environment=environment)
+        while not state["items"] and time.monotonic() < deadline:
+            self.assertIn(state["status"], {"queued", "running"})
+            time.sleep(0.05)
+            state = self.cli("task", "status", job["task_id"], "--json", environment=environment)
         self.assertIn(state["status"], {"queued", "running"})
+        self.assertTrue(state["items"], f"First item did not finish before timeout: {state}")
         self.assertEqual("success", state["items"][0]["status"])
         cancel = self.cli("task", "cancel", job["task_id"], "--json", environment=environment)
         self.assertIn(cancel["status"], {"cancel_requested", "cancelling", "cancelled"})

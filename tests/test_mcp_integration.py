@@ -22,9 +22,18 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.sse import sse_client
-from mcp.client.stdio import stdio_client
+try:
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.sse import sse_client
+    from mcp.client.stdio import stdio_client
+
+    HAS_MCP = True
+except ImportError:
+    ClientSession = None  # type: ignore[assignment,misc]
+    StdioServerParameters = None  # type: ignore[assignment,misc]
+    sse_client = None  # type: ignore[assignment]
+    stdio_client = None  # type: ignore[assignment]
+    HAS_MCP = False
 
 from tests.process_policy import NO_WINDOW, hidden_windows_processes, stdio_python
 
@@ -90,6 +99,7 @@ def _start_pretty_progress_stdio_server(option_path: str, log_path: str, task_di
     run_server("stdio", service)
 
 
+@unittest.skipUnless(HAS_MCP, "Optional [mcp] extra not installed")
 class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         policy = hidden_windows_processes()
@@ -333,7 +343,7 @@ def wait_for_server(port: int, timeout: float = 30.0) -> bool:
     return False
 
 
-@unittest.skipUnless(os.getenv("JM_RUN_LIVE_TESTS") == "1", "Live network suite: set JM_RUN_LIVE_TESTS=1 explicitly")
+@unittest.skipUnless(HAS_MCP and os.getenv("JM_RUN_LIVE_TESTS") == "1", "Live network suite: set JM_RUN_LIVE_TESTS=1 explicitly")
 class TestMCPIntegration(unittest.IsolatedAsyncioTestCase):
     _server_proc = None
     _server_url = None

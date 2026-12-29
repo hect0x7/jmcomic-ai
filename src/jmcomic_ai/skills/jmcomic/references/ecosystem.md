@@ -7,14 +7,14 @@ Use these workflows when a request extends beyond searching or downloading manga
 For requests such as "download the latest JMComic APK", run:
 
 ```bash
-python scripts/download_latest_apk.py /path/to/output --json
+jmai apk /path/to/output --json
 ```
 
 The optional positional `output_dir` defaults to the current directory. Use `--force` to replace an
-existing APK with the same filename, and use `--json` for a machine-readable result. Run
-`python scripts/download_latest_apk.py --help` for the current script parameters.
+existing APK with the same filename, `--check-only` to inspect release metadata without downloading,
+and `--json` for a machine-readable result. Run `jmai apk --help` for the current CLI parameters.
 
-The script reads the latest public GitHub Release from `hect0x7/JMComic-APK`, creates the output
+`jmai apk` reads the latest public GitHub Release from `hect0x7/JMComic-APK`, creates the output
 directory when needed, downloads its single `.apk` asset atomically, and validates the published size
 and SHA-256 digest when available. It returns the version, source URLs, digest, size, and absolute local
 path. Report those fields to the user. Downloading an APK does not authorize installing or launching it.
@@ -45,8 +45,7 @@ author/tag filters, and chapter navigation.
 - Use `download.metadata: [jms, comicinfo, calibre]` to also emit `ComicInfo.xml` (for Komga, Kavita,
   and Mihon) and `metadata.opf` (for Calibre, using a built-in zero-dependency generator with no need
   to install `jmcomic-calibre`).
-- For albums already on disk, backfill metadata without re-downloading via `post_process`
-  (`process_type="metadata"`) or `python scripts/post_process.py --id <album_id> --type metadata --targets jms,comicinfo`.
+- For albums already on disk, backfill metadata without re-downloading via `jmai export <album_id> --type metadata --targets jms,comicinfo --json` (or MCP `post_process` with `process_type="metadata"`).
 - Downstream Python scripts that inspect local manga directories can use upstream `jmcomic`'s
   top-level readers `read_dir_metadata(dirpath)`, `read_metadata_file(filepath)`, and
   `find_metadata_files(dirpath)` (priority order: `meta_jm.yml` > `meta_jm.json` > `ComicInfo.xml` >
