@@ -4,6 +4,18 @@
 
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 
+## [0.2.1] - 2026-12-30
+
+### Fixed
+- **限定可选依赖 `mcp>=1.10.0,<2` 并区分版本不兼容提示**：避免安装 `jmcomic-ai[mcp]` 时拉取移除 `mcp.server.fastmcp` 的 `mcp` 2.x 导致服务无法启动；启动失败时区分“未安装”与“已安装不兼容版本”并输出准确提示。
+- **MCP 工具失败时正确设置 `isError: true`**：`jmai mcp` 封装工具统一返回 `CallToolResult`，在保留 `structuredContent` 的同时对业务/参数/依赖错误正确标记 `isError: true`（`get_download_task` 正常查询到失败任务时仍为 `isError: false`）。
+- **修复 `jmai doctor --domains --json` 混入日志问题**：静默上游 `get_html_domain_all()` 的标准输出日志，确保 `--json` 输出为纯 JSON。
+- **修正 MCP 握手 `serverInfo.version`**：由回落显示 `mcp` SDK 版本改为报告 `jmcomic-ai` 实际版本号。
+- **`like_album` 透传上游返回消息**：保留上游接口返回的原始消息文本，不再丢弃响应并硬编码固定文案。
+
+### Changed
+- **补充导出目录与 MCP 后台任务文档说明**：在 `post_process` / `jmai export` 帮助与参考文档中写明未指定输出目录时默认写入当前工作目录（MCP 场景建议显式传 `dir_rule` 或 `zip_dir`/`pdf_dir`/`img_dir`），并明确 `start_download` 在 MCP 客户端断开/服务关闭时会触发协作取消。
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

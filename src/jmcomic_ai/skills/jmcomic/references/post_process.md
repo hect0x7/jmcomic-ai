@@ -6,6 +6,7 @@ points here; this file carries the full set of combinations.
 By default, `post_process` and `jmai export` export the whole album (`--level album`); pass `level: photo` (or `--level photo`) to export each chapter separately.
 Output names default to `[JM车号]标题`; `filename_rule` overrides the name using the same
 single-segment DSL described below. A full `dir_rule` overrides both the directory and name.
+When neither `dir_rule` nor an explicit output directory (`--outdir` in CLI, or `zip_dir`/`pdf_dir`/`img_dir` in `post_process`) is provided, upstream plugins write exported files to the process current working directory (`./`); in MCP clients where the server working directory may not be predictable, always pass `dir_rule` or `zip_dir`/`pdf_dir`/`img_dir` explicitly.
 Images are read in natural filename order (1, 2, 10), excluding hidden files, directories,
 and chapter-local `cover.jpg`.
 

@@ -465,7 +465,9 @@ def fetch_candidate_domains(domain_type: str = "all") -> dict[str, list[str]]:
     if domain_type in ("all", "html"):
         html_domains = set(FALLBACK_HTML_DOMAINS)
         try:
-            for item in JmModuleConfig.get_html_domain_all():
+            with _suppress_jm_log():
+                raw_html_domains = JmModuleConfig.get_html_domain_all()
+            for item in raw_html_domains:
                 clean = str(item).strip()
                 if clean and not is_telegram_link(clean):
                     html_domains.add(clean.rstrip("/"))

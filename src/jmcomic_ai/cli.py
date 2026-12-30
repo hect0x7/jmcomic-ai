@@ -98,11 +98,26 @@ def mcp(
     try:
         from jmcomic_ai.mcp.server import run_server
     except ImportError as error:
+        import importlib.metadata
+        import importlib.util
+
         hint = format_mcp_install_hint()
-        typer.echo(
-            f"MCP support is optional in jmcomic-ai >= 0.2.0 and is not installed.\nInstall it with: {hint}",
-            err=True,
-        )
+        if importlib.util.find_spec("mcp") is None:
+            typer.echo(
+                f"MCP support is optional in jmcomic-ai >= 0.2.0 and is not installed.\nInstall it with: {hint}",
+                err=True,
+            )
+        else:
+            try:
+                installed_mcp = importlib.metadata.version("mcp")
+            except importlib.metadata.PackageNotFoundError:
+                installed_mcp = "unknown"
+            prefix = (
+                f"Failed to load 'mcp' ({installed_mcp})"
+                if installed_mcp.startswith("1.")
+                else f"Installed 'mcp' ({installed_mcp}) is incompatible with jmcomic-ai (requires mcp>=1.10.0,<2)"
+            )
+            typer.echo(f"{prefix}: {error}\nReinstall a compatible version with: {hint}", err=True)
         raise typer.Exit(2) from error
 
     transport_value: str = transport.value
@@ -921,7 +936,9 @@ def export_command(
     album_id: str = typer.Argument(..., help="Downloaded album ID to export"),
     export_type: str = typer.Option(..., "--type", "-t", help="Export type: zip, pdf (alias: img2pdf), long_img, metadata"),
     level: str = typer.Option("album", "--level", help="album (default) or photo"),
-    outdir: Path | None = typer.Option(None, "--outdir", help="Output directory"),
+    outdir: Path | None = typer.Option(
+        None, "--outdir", help="Output directory (defaults to current working directory when omitted)"
+    ),
     dir_rule: str | None = typer.Option(None, "--dir-rule", help="Output DSL rule (requires --base-dir)"),
     base_dir: Path | None = typer.Option(None, "--base-dir", help="Base directory for --dir-rule"),
     delete: bool = typer.Option(False, "--delete", help="Delete original image files after export (requires --yes)"),

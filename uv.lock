@@ -376,7 +376,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "jmcomic", specifier = ">=2.7.17" },
-    { name = "mcp", marker = "extra == 'mcp'" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.10.0,<2" },
     { name = "typer" },
     { name = "watchdog", marker = "extra == 'mcp'", specifier = ">=6.0.0" },
 ]

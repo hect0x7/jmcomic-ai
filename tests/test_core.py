@@ -1197,6 +1197,30 @@ class TestDailyCheckin(unittest.TestCase):
         self.client = Mock()
         self.service.client = self.client
 
+    def test_like_album_passes_through_upstream_message(self):
+        api_resp = SimpleNamespace(
+            json=lambda: {"code": 200, "data": "encrypted"},
+            res_data={"status": "ok", "msg": "感謝您的支持"},
+        )
+        self.client.like_album.return_value = api_resp
+        result = self.service.like_album("JM422866")
+        self.assertEqual({"status": "success", "album_id": "422866", "message": "感謝您的支持"}, result)
+
+        html_resp = SimpleNamespace(
+            json=lambda: {
+                "status": 1,
+                "msg": '<div class="alert alert-success"><button>&times;</button>感謝您的支持</div>',
+            }
+        )
+        self.client.like_album.return_value = html_resp
+        html_result = self.service.like_album("422866")
+        self.assertEqual({"status": "success", "album_id": "422866", "message": "感謝您的支持"}, html_result)
+
+        empty_resp = SimpleNamespace(json=lambda: {"code": 200, "data": ""}, res_data=None)
+        self.client.like_album.return_value = empty_resp
+        fallback = self.service.like_album("422866")
+        self.assertEqual({"status": "success", "album_id": "422866", "message": "Album liked."}, fallback)
+
     def test_daily_checkin_newly_checked_in(self):
         self.client.daily_checkin.return_value = JmDailyCheckinResp(
             Mock(), JmDailyCheckinResp.CODE_SUCCESS, "获得 20 JCoins", {}

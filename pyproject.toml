@@ -31,7 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = [
-    "mcp",
+    "mcp>=1.10.0,<2",
     "watchdog>=6.0.0",
 ]
 

@@ -117,10 +117,12 @@ In an MCP client, use the registered tools instead of starting CLI commands for 
 - `start_download` returns a task ID; use `get_download_task`, `cancel_download` and `retry_download`
   to manage it. The state and unfinished-item rules above apply.
 
-MCP tasks run inside the current server, so keep that server alive. Each server permits up to four
-active batches; limits remain per batch. MCP retry uses the server's current configuration.
-For a standalone short-lived command, use CLI `--background` rather than calling `start_download`
-from a throwaway Python script.
+MCP tasks run inside the current MCP server process, so keep that server alive; if the client
+disconnects or the server shuts down, in-flight `start_download` tasks are cooperatively cancelled
+(`Server shutting down`) and their unfinished items can be retried later via `retry_download` or
+`jmai task retry`. Each server permits up to four active batches; limits remain per batch. MCP
+retry uses the server's current configuration. If a background download needs to outlive the MCP
+session, launch it in the terminal with `jmai download --background` instead.
 
 The single-item `download_album` and `download_photo` tools remain available. Their results contain
 `status` (`success`/`failed`), `download_path`, `duration`, `image_paths`, `export_files`,

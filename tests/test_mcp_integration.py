@@ -124,7 +124,10 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(
                     read_stream, write_stream, read_timeout_seconds=timedelta(seconds=10)
                 ) as session:
-                    await session.initialize()
+                    from jmcomic_ai import __version__
+
+                    init_res = await session.initialize()
+                    self.assertEqual(__version__, init_res.serverInfo.version)
                     tools_res = await session.list_tools()
                     registered_tool_names = [t.name for t in tools_res.tools]
                     self.assertIn("daily_checkin", registered_tool_names)
@@ -262,7 +265,8 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                     for name, arguments, expected in cases:
                         with self.subTest(tool=name, arguments=arguments):
                             result = await session.call_tool(name, arguments)
-                            self.assertFalse(result.isError, result.content)
+                            expect_error = expected.get("status") == "error" or bool(expected.get("error"))
+                            self.assertEqual(expect_error, bool(result.isError), result.content)
                             self.assertIsInstance(result.structuredContent, dict)
                             self.assertEqual(result.structuredContent, json.loads(result.content[0].text))
                             for key, value in expected.items():
@@ -301,7 +305,10 @@ class TestFavoriteMCPIntegration(unittest.IsolatedAsyncioTestCase):
                 async with ClientSession(
                     read_stream, write_stream, read_timeout_seconds=timedelta(seconds=10)
                 ) as session:
-                    await session.initialize()
+                    from jmcomic_ai import __version__
+
+                    init_res = await session.initialize()
+                    self.assertEqual(__version__, init_res.serverInfo.version)
                     tools_res = await session.list_tools()
                     self.assertEqual(42, len(tools_res.tools))
                     self.assertFalse((root / "jmcomic-download.log").exists())

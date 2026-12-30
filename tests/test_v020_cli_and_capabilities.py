@@ -174,11 +174,66 @@ class TestGenericCallAndToolsCli(unittest.TestCase):
                 raise ImportError("No module named 'mcp'")
             return real_import(name, *args, **kwargs)
 
-        with patch("builtins.__import__", side_effect=block_mcp):
+        with (
+            patch("builtins.__import__", side_effect=block_mcp),
+            patch("importlib.util.find_spec", return_value=None),
+        ):
             res = self.runner.invoke(app, ["mcp", "stdio"])
         self.assertEqual(2, res.exit_code)
         self.assertEqual("", res.stdout)
+        self.assertIn("is not installed", res.stderr)
         self.assertIn("jmcomic-ai[mcp]", res.stderr)
+
+    def test_mcp_command_distinguishes_incompatible_mcp_version(self):
+        real_import = __import__
+
+        def block_fastmcp(name, *args, **kwargs):
+            if name == "jmcomic_ai.mcp.server":
+                raise ImportError("No module named 'mcp.server.fastmcp'")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            patch("builtins.__import__", side_effect=block_fastmcp),
+            patch("importlib.util.find_spec", return_value=object()),
+            patch("importlib.metadata.version", return_value="2.4.1"),
+        ):
+            res = self.runner.invoke(app, ["mcp", "stdio"])
+        self.assertEqual(2, res.exit_code)
+        self.assertEqual("", res.stdout)
+        self.assertIn("2.4.1", res.stderr)
+        self.assertIn("incompatible", res.stderr)
+        self.assertIn("mcp>=1.10.0,<2", res.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("mcp") is not None, "Optional [mcp] extra not installed")
+    def test_mcp_result_wrapper_sets_is_error_and_server_version(self):
+        from jmcomic_ai import __version__
+        from jmcomic_ai.mcp.server import _to_call_tool_result, create_mcp_server
+
+        err_res = _to_call_tool_result("post_process", {"status": "error", "message": "img2pdf missing"})
+        self.assertTrue(err_res.isError)
+        self.assertEqual({"status": "error", "message": "img2pdf missing"}, err_res.structuredContent)
+
+        str_err = _to_call_tool_result("update_option", "Option update failed: bad key")
+        self.assertTrue(str_err.isError)
+        self.assertIsNone(str_err.structuredContent)
+
+        # Querying or idempotently cancelling a failed download task is not an MCP tool error.
+        task_query = _to_call_tool_result("get_download_task", {"task_id": "dl-1", "status": "failed", "error": "boom"})
+        self.assertFalse(task_query.isError)
+        cancel_done = _to_call_tool_result("cancel_download", {"task_id": "dl-1", "status": "failed", "error": "boom"})
+        self.assertFalse(cancel_done.isError)
+        missing_task = _to_call_tool_result("get_download_task", {"status": "error", "error": "not found"})
+        self.assertTrue(missing_task.isError)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with JmcomicService(
+                option_path=str(root / "option.yml"),
+                task_log_dir=str(root / "tasks"),
+                log_path=str(root / "server.log"),
+            ) as service:
+                server = create_mcp_server(service, toolsets="core")
+                self.assertEqual(__version__, server._mcp_server.version)
 
 
 class TestAuthPersistenceAndOptionCli(unittest.TestCase):
@@ -392,11 +447,33 @@ class TestFirstClassCliCommands(unittest.TestCase):
             self.assertEqual("success", json.loads(res.stdout)["status"])
 
     def test_doctor_and_apk_sha256_verification(self):
+        from jmcomic import JmModuleConfig
+
+        from jmcomic_ai.ops import fetch_candidate_domains
+
         doc_res = self.runner.invoke(app, ["doctor", "--json"])
         self.assertEqual(0, doc_res.exit_code, doc_res.output)
         doc_payload = json.loads(doc_res.stdout)
         self.assertIn("optional_dependencies", doc_payload)
         self.assertIn("mcp", doc_payload["optional_dependencies"])
+
+        # fetch_candidate_domains must suppress upstream jm_log during get_html_domain_all() and restore it.
+        seen_log_flags: list[bool] = []
+
+        def fake_get_html_domain_all():
+            seen_log_flags.append(JmModuleConfig.FLAG_ENABLE_JM_LOG)
+            return ["18comic.vip"]
+
+        prev_flag = JmModuleConfig.FLAG_ENABLE_JM_LOG
+        JmModuleConfig.FLAG_ENABLE_JM_LOG = True
+        try:
+            with patch.object(JmModuleConfig, "get_html_domain_all", side_effect=fake_get_html_domain_all):
+                candidates = fetch_candidate_domains("html")
+            self.assertEqual([False], seen_log_flags)
+            self.assertTrue(JmModuleConfig.FLAG_ENABLE_JM_LOG)
+            self.assertIn("18comic.vip", candidates["html"])
+        finally:
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_flag
 
         with tempfile.TemporaryDirectory() as tmp:
             data = b"fake-apk-bytes"

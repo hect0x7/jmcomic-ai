@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import json
 import logging
 from collections.abc import Callable
 from functools import wraps
@@ -7,9 +8,10 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-from jmcomic_ai.capabilities import select_capabilities
+from jmcomic_ai import __version__
+from jmcomic_ai.capabilities import is_error_result, select_capabilities
 from jmcomic_ai.core import JmcomicService
 
 
@@ -48,6 +50,32 @@ class _McpProgressSink:
             self._schedule(lambda: ctx.report_progress(progress, total), "Failed to report progress to MCP context")
 
 
+def _is_mcp_tool_error(method_name: str, result: Any) -> bool:
+    """Return True when an MCP tool invocation failed and should set CallToolResult.isError=True."""
+    if method_name in ("get_download_task", "cancel_download") and isinstance(result, dict):
+        if result.get("task_id") and str(result.get("status", "")).lower() != "error":
+            return False
+    return is_error_result(result)
+
+
+def _to_call_tool_result(method_name: str, result: Any) -> CallToolResult:
+    """Wrap a JmcomicService result in CallToolResult with accurate isError and structuredContent."""
+    if isinstance(result, CallToolResult):
+        return result
+    is_err = _is_mcp_tool_error(method_name, result)
+    if isinstance(result, dict):
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
+            structuredContent=result,
+            isError=is_err,
+        )
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)],
+        isError=is_err,
+    )
+
+
 def _create_tool_wrapper(method_name: str, method: Callable[..., Any], logger: logging.Logger) -> Callable[..., Any]:
     """Create a FastMCP tool wrapper, translating `progress` to injected `ctx: Context | None`."""
     orig_sig = inspect.signature(method)
@@ -57,23 +85,23 @@ def _create_tool_wrapper(method_name: str, method: Callable[..., Any], logger: l
         if has_progress:
 
             @wraps(method)
-            async def async_progress_wrapper(*args: Any, ctx: Context | None = None, **kwargs: Any) -> Any:
+            async def async_progress_wrapper(*args: Any, ctx: Context | None = None, **kwargs: Any) -> CallToolResult:
                 sink = _McpProgressSink(ctx, asyncio.get_running_loop(), logger) if ctx is not None else None
-                return await method(*args, progress=sink, **kwargs)
+                return _to_call_tool_result(method_name, await method(*args, progress=sink, **kwargs))
 
             wrapper: Callable[..., Any] = async_progress_wrapper
         else:
 
             @wraps(method)
-            async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-                return await method(*args, **kwargs)
+            async def async_wrapper(*args: Any, **kwargs: Any) -> CallToolResult:
+                return _to_call_tool_result(method_name, await method(*args, **kwargs))
 
             wrapper = async_wrapper
     else:
 
         @wraps(method)
-        def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-            return method(*args, **kwargs)
+        def sync_wrapper(*args: Any, **kwargs: Any) -> CallToolResult:
+            return _to_call_tool_result(method_name, method(*args, **kwargs))
 
         wrapper = sync_wrapper
 
@@ -81,6 +109,7 @@ def _create_tool_wrapper(method_name: str, method: Callable[..., Any], logger: l
     wrapper.__doc__ = method.__doc__
 
     annotations = dict(getattr(method, "__annotations__", {}))
+    annotations["return"] = CallToolResult
     if has_progress:
         new_params = []
         for param_name, param in orig_sig.parameters.items():
@@ -97,9 +126,9 @@ def _create_tool_wrapper(method_name: str, method: Callable[..., Any], logger: l
                 new_params.append(param)
         annotations.pop("progress", None)
         annotations["ctx"] = Context | None
-        wrapper.__signature__ = orig_sig.replace(parameters=new_params)  # type: ignore[attr-defined]
+        wrapper.__signature__ = orig_sig.replace(parameters=new_params, return_annotation=CallToolResult)  # type: ignore[attr-defined]
     else:
-        wrapper.__signature__ = orig_sig  # type: ignore[attr-defined]
+        wrapper.__signature__ = orig_sig.replace(return_annotation=CallToolResult)  # type: ignore[attr-defined]
     wrapper.__annotations__ = annotations
     return wrapper
 
@@ -162,6 +191,7 @@ def create_mcp_server(
 ) -> FastMCP:
     """Build and configure a FastMCP server instance without running its event loop."""
     mcp_server = FastMCP("jmcomic-ai")
+    mcp_server._mcp_server.version = __version__
     _register_service_tools(mcp_server, service, toolsets=toolsets)
     _register_resources(mcp_server, service)
     mcp_server.settings.host = host

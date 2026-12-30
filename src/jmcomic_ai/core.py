@@ -1117,8 +1117,9 @@ class JmcomicService:
         全批共享图片/章节线程池；每个服务最多四批。export_formats 支持 zip/pdf/long_img，
         下载时直接生成并返回真实产物路径，无需二次 post_process，不修改持久配置。
         items 的 id 是请求编号，actual_id 是上游实际编号；不同时向用户说明两者。
-        随后用 get_download_task 查询，用 cancel_download 协作取消。任务由当前服务器持有，
-        关闭服务器会中断；报告可跨重启读取和重试。仅有 Skill/CLI 时用 jmai download --background。
+        随后用 get_download_task 查询，用 cancel_download 协作取消。任务由当前 MCP 服务进程持有，
+        客户端断开或服务关闭时会触发协作取消（Server shutting down）；报告可跨重启读取和重试。
+        需要脱离会话独立后台运行时，请在终端使用 jmai download --background。
         """
         try:
             plan = self._downloads.plan(ids, kind, album_workers, photo_workers, image_workers, export_formats)
@@ -1673,12 +1674,41 @@ class JmcomicService:
         """获取一组随机推荐的本子摘要 albums。仅 API 客户端支持。"""
         return self._parse_search_page(self.get_client().random_recommend())
 
+    @staticmethod
+    def _extract_action_message(resp: Any, default: str) -> str:
+        """Extract upstream action message from JmApiResp / JmJsonResp when available."""
+        if resp is None:
+            return default
+        payload: Any = None
+        if hasattr(resp, "res_data"):
+            try:
+                raw_json = resp.json() if callable(getattr(resp, "json", None)) else None
+                if not isinstance(raw_json, dict) or raw_json.get("data") not in (None, "", []):
+                    payload = resp.res_data
+            except Exception:
+                payload = None
+        elif callable(getattr(resp, "json", None)):
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = None
+        if isinstance(payload, dict):
+            msg = payload.get("msg") or payload.get("message")
+            if isinstance(msg, str) and msg.strip():
+                cleaned = str(JmcomicText.parse_ajax_alert_msg(msg)).strip()
+                return cleaned or default
+        elif isinstance(payload, str) and payload.strip():
+            cleaned = str(JmcomicText.parse_ajax_alert_msg(payload)).strip()
+            return cleaned or default
+        return default
+
     @_tool_result
     def like_album(self, album_id: str) -> dict[str, Any]:
-        """用当前登录账号为指定本子点赞，支持数字 ID、JM 前缀或本子链接。"""
+        """为指定本子点赞，支持数字 ID、JM 前缀或本子链接，并透传上游接口返回消息。"""
         aid = _album_id(album_id)
-        self.get_client().like_album(aid)
-        return {"status": "success", "album_id": aid, "message": "Album liked."}
+        resp = self.get_client().like_album(aid)
+        msg = self._extract_action_message(resp, "Album liked.")
+        return {"status": "success", "album_id": aid, "message": msg}
 
     @_tool_result
     def browse_watch_list(self, page: int = 1, username: str = "") -> dict[str, Any]:
@@ -1846,6 +1876,7 @@ class JmcomicService:
                 - 通用：`level`（`album` 默认整本，或 `photo` 每章单独执行）。
                 - `zip` / `img2pdf` / `long_img` 支持：
                     - `dir_rule`: 输出路径规则。格式: `{"rule": "Bd/{Atitle}.zip", "base_dir": "D:/Comics"}`。
+                    - `zip_dir` / `pdf_dir` / `img_dir`: 对应格式的输出目录。未传 `dir_rule` 且未传输出目录时，沿用上游插件默认行为写入当前工作目录（MCP 场景建议显式指定输出目录或 `dir_rule`）。
                     - `delete_original_file`: 布尔值，处理完成后是否删除原始文件。
                     - `filename_rule`: 同目录 DSL 的单段规则；默认使用 [JM车号]标题。
                     - `encrypt`: ZIP/PDF 加密参数，可用 password 或 type: random。
